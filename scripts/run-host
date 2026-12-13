@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+if [ "$(uname -s)" = Darwin ]; then
+    # Prefer the optional local tool installation on the development Mac.
+    if [ -d .vm/host-tools ]; then
+        export PATH="$PWD/.vm/host-tools/cmake/data/bin:$PWD/.vm/host-tools/bin:$PATH"
+    fi
+    export CMAKE_PREFIX_PATH="/opt/homebrew${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+fi
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel "${BUILD_JOBS:-1}"
+if [ "${1:-}" = --test ]; then
+    exec ctest --test-dir build --output-on-failure --no-tests=error
+fi
+if [ "$#" -eq 0 ]; then
+    set -- --fixtures tests/fixtures/laptop
+fi
+if [ "$(uname -s)" = Linux ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER=wayland
+    exec cage -- ./build/siliconoscopy "$@"
+fi
+exec ./build/siliconoscopy "$@"

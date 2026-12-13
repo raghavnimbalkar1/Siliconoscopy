@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+exec ssh -i .vm/id_ed25519 -p 2227 -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o ConnectTimeout=8 -o UserKnownHostsFile=.vm/known_hosts \
+    -o StrictHostKeyChecking=accept-new root@127.0.0.1 "$@"
