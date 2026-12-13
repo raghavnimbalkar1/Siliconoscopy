@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+trap 'echo "SILICON: disk policy failed at line $LINENO"' EXIT
+/usr/local/sbin/protect-block --scan
+[ "$(findmnt -nro FSTYPE -M /)" = overlay ]
+[ "$(findmnt -nro FSTYPE -M /run/live)" = tmpfs ]
+[ "$(findmnt -nro FSTYPE -M /run/live/rw)" = tmpfs ]
+[ "$(findmnt -nro FSTYPE -M /tmp)" = tmpfs ]
+[ "$(findmnt -nro SOURCE -M /run/live/base)" = /dev/loop0 ]
+[ "$(cat /sys/block/loop0/ro)" = 1 ]
+backing=$(cat /sys/block/loop0/loop/backing_file)
+[ "$backing" = /run/live/root.squashfs ]
+[ "$(wc -l </proc/swaps)" -eq 1 ]
+if findmnt -rn -t iso9660; then exit 1; fi
+echo "SILICON: root=overlay payload=tmpfs upper=tmpfs swap=off loop=$backing"
+read -r boot media digest </run/live/identity
+echo "SILICON: media=$media source=$boot sha256=$digest"
+if [ -d /sys/firmware/efi ]; then echo "SILICON: UEFI"; else echo "SILICON: BIOS"; fi
+
+inspect() {
+    name=${1##*/}
+    case "$name" in
+        loop[0-9]*|ram[0-9]*|zram[0-9]*|sr[0-9]*|*rpmb|*boot[01]) return ;;
+    esac
+    dev=/dev/$name
+    echo "SILICON: block $name ro=$(cat "$1/ro") ioctl=$(blockdev --getro "$dev")"
+    # Only plain partitions are eligible. Keep the boot disk and every sibling closed.
+    [ -f "$1/partition" ] || return 0
+    parent=$(basename "$(dirname "$(readlink -f "$1")")")
+    [ "/dev/$parent" != "$boot" ] || return 0
+    case "$parent" in sd*|nvme*|mmcblk*|vd*|xvd*) ;; *) return ;; esac
+    /usr/local/sbin/protect-block "$parent"
+    /usr/local/sbin/protect-block "$name"
+    type=$(blkid -p -s TYPE -o value "$dev") || return 0
+    options=ro,nosuid,nodev,noexec
+    case "$type" in
+        ext3|ext4) options=$options,noload ;;
+        xfs) options=$options,norecovery ;;
+        ext2|vfat|exfat) ;;
+        *) echo "SILICON: skipped $name ($type)"; return 0 ;;
+    esac
+    target=/mnt/host/$name
+    mkdir -p "$target"
+    if ! mount -i -t "$type" -o "$options" "$dev" "$target"; then
+        echo "SILICON: skipped $name (mount refused)"
+        return 0
+    fi
+    actual=$(findmnt -nro OPTIONS -M "$target")
+    for option in ro nodev nosuid noexec; do
+        case ",$actual," in
+            *,"$option",*) ;;
+            *) umount "$target"; exit 1 ;;
+        esac
+    done
+    echo "SILICON: mount $name $type $actual"
+    # The offline harness supplies all three markers. Attempt a zero-byte
+    # append-open on its existing disposable file, never on a raw device.
+    if [ "$name" = nvme0n1p1 ] && [ "$type" = vfat ] &&
+       [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = Siliconoscopy-QA ]; then
+        [ "$(tr -d '[:space:]' </sys/class/nvme/nvme0/serial)" = SILICONOSCOPY-QA ]
+        [ -f "$target/PROBE.TXT" ]
+        [ "$(head -c 16 "$target/PROBE.TXT")" = SILICONOSCOPY-QA ]
+        if ( : >>"$target/PROBE.TXT" ) 2>/run/probe-error; then exit 1; fi
+        grep -qi 'read-only file system' /run/probe-error
+        echo "SILICON: disposable write denied (EROFS)"
+    fi
+}
+
+for sys in /sys/class/block/*; do
+    [ -e "$sys" ] || continue
+    inspect "$sys"
+done
+/usr/local/sbin/protect-block --scan
+trap - EXIT
+echo "SILICON: disk policy ready"

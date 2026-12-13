@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="Siliconoscopy diagnostic console"
+command=/usr/local/sbin/start-kiosk
+command_background=yes
+pidfile=/run/kiosk.pid
+output_log=/dev/console
+error_log=/dev/console
+
+depend() {
+    need disk-policy seatd
+}
+
+start_pre() {
+    checkpath -d -o diag:diag -m 0700 /run/siliconoscopy
+}

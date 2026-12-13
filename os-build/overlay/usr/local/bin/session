@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" != 0 ]
+export XDG_RUNTIME_DIR=/run/siliconoscopy LIBSEAT_BACKEND=seatd
+export SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=alsa
+# TCG exposes virtio-gpu without 3D acceleration.
+if [ -d /sys/module/virtio_gpu ]; then
+    export WLR_RENDERER=pixman SDL_RENDER_DRIVER=software
+fi
+id
+exec /usr/bin/cage -- /usr/local/bin/siliconoscopy --live

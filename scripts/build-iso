@@ -1,0 +1,41 @@
+#!/bin/sh
+# The existing scripts/dev-vm guest is the disposable, root-capable builder.
+# Only the selected source directories cross the Mac/VM boundary.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p out/day3
+output=out/day3/siliconoscopy-x86_64.iso
+stage=$(mktemp -d out/day3/build.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+COPYFILE_DISABLE=1 tar --no-xattrs -cf "$stage/inputs.tar" \
+    CMakeLists.txt assets/fonts src tests os-build
+scripts/guest 'set -eu
+    exec 3>&1 >&2
+    test "$(apk --print-arch)" = x86_64
+    grep -q "^3\\.25\\." /etc/alpine-release
+    id dev >/dev/null
+    work=/var/tmp/silicon-build
+    mkdir -p "$work"
+    cd "$work"
+    source=$(mktemp -d)
+    payload=$(mktemp -d)
+    trap "rm -rf $source $payload" EXIT
+    tar -xf - -C "$source"
+    apk add --no-progress $(cat "$source/os-build/packages/builder.txt")
+    app=/home/dev/Siliconoscopy
+    install -d -o dev -g dev -m 755 "$app"
+    cp -rp "$source/CMakeLists.txt" "$source/assets" "$source/src" "$source/tests" "$app/"
+    chown -R dev:dev "$app/CMakeLists.txt" "$app/assets" "$app/src" "$app/tests"
+    su dev -c "cd $app && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug &&
+        cmake --build build --parallel 1 && ctest --test-dir build --output-on-failure --no-tests=error"
+    "$source/os-build/pack-root" "$app/build" "$payload"
+    "$source/os-build/image" "$payload" >&3
+' <"$stage/inputs.tar" >"$stage/image.iso"
+scripts/guest 'cat /var/tmp/silicon-build/installed.txt' >"$stage/installed.txt"
+tar -tf "$stage/image.iso" >"$stage/files"
+for entry in boot/linux boot/initrd live/root.squashfs boot/syslinux/isolinux.bin EFI/BOOT/BOOTX64.EFI; do
+    grep -Fxq "$entry" "$stage/files"
+done
+mv "$stage/image.iso" "$output"
+mv "$stage/installed.txt" out/day3/installed.txt
+shasum -a 256 "$output" | tee "$output.sha256"

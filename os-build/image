@@ -1,0 +1,33 @@
+#!/bin/sh
+# Output is an ISO byte stream. Keep every build message on stderr.
+set -eu
+exec 3>&1 >&2
+OS=$(cd "$(dirname "$0")" && pwd)
+ROOT=$PWD/root
+PAYLOAD=$(cd "${1:?pass the pack-root payload directory}" && pwd)
+KERNEL=$(ls "$ROOT/lib/modules")
+[ -f "$ROOT/boot/config-$KERNEL" ]
+DIGEST=$(cut -d ' ' -f1 "$PAYLOAD/root.sha256")
+[ "${#DIGEST}" -eq 64 ]
+BYTES=$(stat -c %s "$PAYLOAD/root.squashfs")
+MEDIA=SC$(echo "$DIGEST" | cut -c1-20 | tr a-f A-F)
+export OS ROOT PAYLOAD KERNEL DIGEST BYTES MEDIA
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+# Keep the upstream tool separate from other host or user-defined profiles.
+export HOME=$scratch
+tool=$scratch/mkimage.sh
+if [ -n "${MKIMAGE_SH:-}" ]; then
+    cp "$MKIMAGE_SH" "$tool"
+else
+    wget -q -O "$tool" https://raw.githubusercontent.com/alpinelinux/aports/3.25-stable/scripts/mkimage.sh
+fi
+echo "0a0e27c69ee8a4d9f977cae5cbe898e5c14bd14b7bab05f1d20945717eb13de7  $tool" | sha256sum -c -
+# This disposable VM runs as root. apk 3 refuses the upstream user-mode flag.
+sed -i 's/add --initdb --no-chown/add --initdb/' "$tool"
+cp "$OS/profile/mkimg.siliconoscopy.sh" "$scratch/"
+mkdir "$scratch/work"
+set --
+while read -r repo; do set -- "$@" --repository "$repo"; done <"$OS/packages/repositories"
+sh "$tool" --arch x86_64 --profile siliconoscopy --hostkeys \
+    --outdir "$scratch" --workdir "$scratch/work" "$@"

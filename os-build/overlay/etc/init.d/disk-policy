@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Enforce disk protection before starting diagnostics"
+
+depend() {
+    need udev-settle
+    after udev-trigger
+    before kiosk
+}
+
+start() {
+    ebegin "Verifying disk protection and RAM root"
+    /usr/local/sbin/disk-policy >/dev/console 2>&1
+    eend $?
+}

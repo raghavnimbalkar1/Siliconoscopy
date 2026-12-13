@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+cd "$1"
+mkdir -p boot/syslinux boot/grub EFI/BOOT
+args="silicon.media=$MEDIA noresume raid=noautodetect console=tty0 console=ttyS0,115200n8"
+cp /usr/share/syslinux/isolinux.bin /usr/share/syslinux/ldlinux.c32 boot/syslinux/
+cat >boot/syslinux/isolinux.cfg <<EOF
+SERIAL 0 115200
+DEFAULT diagnostics
+PROMPT 0
+LABEL diagnostics
+    LINUX /boot/linux
+    INITRD /boot/initrd
+    APPEND $args
+EOF
+cp boot/syslinux/isolinux.cfg boot/syslinux/syslinux.cfg
+cat >boot/grub/grub.cfg <<EOF
+echo "Starting Siliconoscopy $MEDIA"
+linux /boot/linux $args
+initrd /boot/initrd
+boot
+EOF
+cat >"$WORKDIR/early.cfg" <<EOF
+search --no-floppy --label --set=root $MEDIA
+set prefix=(\$root)/boot/grub
+EOF
+grub-mkimage -O x86_64-efi -p /boot/grub -c "$WORKDIR/early.cfg" \
+    -o EFI/BOOT/BOOTX64.EFI all_video disk part_gpt part_msdos linux normal \
+    configfile search search_label efi_gop fat iso9660 echo test gzio
+mformat -i boot/efi.img -C -T 8192 -N 0 ::
+mcopy -i boot/efi.img -s EFI ::

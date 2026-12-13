@@ -95,6 +95,10 @@ Metrics drives(const Source& source) {
         const auto sectors = scaled(disk / "size");
         addNumber(out, prefix + "Capacity", path + "size",
                   sectors ? Number(*sectors * 512.0 / 1e9) : Number{}, "GB");
+        // Report the kernel's whole-device flag independently of filesystem mounts.
+        const auto flag = read(disk / "ro");
+        const auto access = flag == "1" ? "Read-only" : flag == "0" ? "Writable" : "";
+        addText(out, prefix + "Block access", path + "ro", access, "Unknown", flag != "1");
         std::string recording;
         if (source.simulated) recording = readRecording(source.root / "commands/smartctl" / (name + ".json"));
         if (recording.empty()) {

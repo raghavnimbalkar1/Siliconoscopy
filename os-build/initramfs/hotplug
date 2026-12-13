@@ -1,0 +1,5 @@
+#!/bin/sh
+[ "$SUBSYSTEM" = block ] || exit 0
+case "$ACTION" in
+    add|change) exec /bin/protect-block "${DEVNAME##*/}" ;;
+esac

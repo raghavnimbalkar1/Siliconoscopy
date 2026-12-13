@@ -41,6 +41,8 @@ void laptop(const Capture& sample) {
     check(find(sample.battery, "BAT0 / Voltage").display() == "11.9 V", "Voltage");
     check(find(sample.battery, "BAT0 / Cycles").number() == 187, "Cycle count");
     check(find(sample.storage, "nvme0n1 / Wear used").number() == 4, "NVMe wear");
+    const auto& access = find(sample.storage, "nvme0n1 / Block access");
+    check(access.display() == "Read-only" && !access.warning, "Read-only disk");
     check(find(sample.storage, "nvme0n1 / Power-on time").number() == 2148, "NVMe hours");
 }
 
@@ -52,6 +54,8 @@ void desktop(const Capture& sample) {
     check(find(sample.overview, "Available memory").number() == 6, "MemAvailable");
     check(sample.sensors.at(0).number() == 39.25, "Thermal zone only");
     check(find(sample.storage, "sda / SMART").display() == "Passed", "ATA health");
+    const auto& access = find(sample.storage, "sda / Block access");
+    check(access.display() == "Writable" && access.warning, "Writable disk with passing SMART");
     check(!find(sample.storage, "sda / Wear used").number(), "Do not guess ATA wear");
 }
 
@@ -129,6 +133,8 @@ int main(int argc, char** argv) try {
             check(!sample.sensors.at(0).number(), "Missing temperature");
             check(!sample.battery.at(0).reason.empty(), "Failed battery scan");
         } else if (scenario == "failing-disk") {
+            const auto& access = find(sample.storage, "sda / Block access");
+            check(access.reason == "Unknown" && access.warning, "No flag must not imply protection");
             check(find(sample.storage, "sda / SMART").display() == "Failed", "Failed health");
             check(find(sample.storage, "sda / SMART exit code").number() == 76, "Exit bits");
             check(find(sample.storage, "sda / Power-on time").number() == 61300, "Evidence retained");

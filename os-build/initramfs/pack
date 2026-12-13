@@ -1,0 +1,36 @@
+#!/bin/sh
+# Copy only boot drivers and their transitive dependencies. All remaining
+# modules and firmware live in the verified SquashFS image.
+set -eu
+set -o pipefail
+stage=$WORKDIR/initramfs
+tree=lib/modules/$KERNEL
+mkdir -p "$stage"
+cd "$stage"
+mkdir bin sbin dev proc sys run media newroot
+cp "$OS/kernel/early-modules" .
+cp "$OS/initramfs/init" ./init
+cp "$OS/initramfs/hotplug" sbin/hotplug
+cp "$OS/overlay/usr/local/sbin/protect-block" bin/
+cp -a "$OS/overlay" ./overlay
+chown -R 0:0 overlay
+cp "$ROOT/bin/busybox" "$ROOT/bin/kmod" bin/
+ln -s busybox bin/sh
+ln -s ../bin/kmod sbin/modprobe
+chmod 755 init sbin/hotplug bin/protect-block
+printf 'MEDIA=%s\nKERNEL=%s\nDIGEST=%s\nBYTES=%s\n' "$MEDIA" "$KERNEL" "$DIGEST" "$BYTES" >expected
+
+cd "$ROOT"
+cp -L --parents lib/ld-musl-x86_64.so.1 "$stage"
+ldd bin/kmod | awk '$2 == "=>" && $3 ~ /^\// {print substr($3,2)}' |
+    while read -r lib; do cp -L --parents "$lib" "$stage"; done
+while read -r module; do
+    modprobe -d "$ROOT" -S "$KERNEL" --show-depends --ignore-install "$module"
+done <"$stage/early-modules" | awk '$1 == "insmod" { print $2 }' | sort -u >"$WORKDIR/drivers"
+while read -r path; do
+    cp --parents "${path#"$ROOT"/}" "$stage"
+done <"$WORKDIR/drivers"
+cp --parents "$tree/modules.order" "$tree/modules.builtin" "$tree/modules.builtin.modinfo" "$stage"
+depmod -b "$stage" "$KERNEL"
+cd "$stage"
+find . -print0 | sort -z | cpio --null --quiet -o -H newc | zstd -q -1 -T1 -o "$1"

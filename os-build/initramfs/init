@@ -1,0 +1,93 @@
+#!/bin/sh
+# PID 1. Do not search for installed roots, swap, apkovl or package caches.
+set -eu
+export PATH=/bin:/sbin
+/bin/busybox --install -s /bin
+fail() {
+    echo "SILICON: BOOT FAILED: $*" >/dev/console
+    while :; do sleep 60; done
+}
+trap 'fail "initramfs line $LINENO"' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+. /expected
+case " $(cat /proc/cmdline) " in
+    *" silicon.media=$MEDIA "*) ;;
+    *) fail "boot entry does not match the initramfs" ;;
+esac
+echo "SILICON: initramfs $MEDIA kernel=$(uname -r)"
+[ "$(uname -r)" = "$KERNEL" ] || fail "kernel and modules differ"
+if [ -w /proc/sys/kernel/hotplug ]; then
+    echo /sbin/hotplug >/proc/sys/kernel/hotplug
+fi
+while read -r driver; do
+    /sbin/modprobe "$driver" || fail "loading $driver"
+done </early-modules
+
+# Read the ISO primary volume descriptor on whole disks only. The hybrid
+# partition table can expose the same bytes through a second device node.
+find_media() {
+    source=
+    protect-block --scan || fail "disk scan"
+    for entry in /sys/block/sr* /sys/block/sd* /sys/block/vd* /sys/block/nvme* /sys/block/mmcblk*; do
+        [ -e "$entry" ] || continue
+        name=${entry##*/}
+        case "$name" in *boot[01]|*rpmb) continue ;; esac
+        dev=/dev/$name
+        [ "$(cat "$entry/size")" -gt 0 ] || continue
+        dd if="$dev" of=/run/descriptor bs=2048 skip=16 count=1 2>/dev/null || continue
+        label=$(dd if=/run/descriptor bs=1 skip=40 count=32 2>/dev/null | tr -d ' ')
+        [ "$label" = "$MEDIA" ] || continue
+        [ -z "$source" ] || fail "multiple matching volumes"
+        source=$dev
+    done
+}
+for attempt in $(seq 1 20); do
+    find_media
+    [ -z "$source" ] || break
+    sleep 1
+done
+[ -n "$source" ] || fail "no matching volume"
+sleep 1
+find_media
+[ -n "$source" ] || fail "boot device disappeared"
+mount -t iso9660 -o ro,nodev,nosuid,noexec "$source" /media
+file=/media/live/root.squashfs
+[ "$(stat -c %s "$file")" = "$BYTES" ] || fail "payload size mismatch"
+free_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+[ "$free_kb" -gt $((BYTES / 1024 + 524288)) ] || fail "insufficient RAM"
+echo "SILICON: copying $BYTES bytes from $source into RAM"
+mkdir /run/live
+mount -t tmpfs -o "size=$((BYTES + 1048576)),mode=0700" tmpfs /run/live
+cp "$file" /run/live/root.squashfs || fail "RAM copy"
+umount /media
+echo "$DIGEST  /run/live/root.squashfs" | sha256sum -c - || fail "payload checksum"
+printf '%s %s %s\n' "$source" "$MEDIA" "$DIGEST" >/run/live/identity
+mkdir /run/live/base /run/live/rw
+losetup -r /dev/loop0 /run/live/root.squashfs
+mount -t squashfs -o ro /dev/loop0 /run/live/base
+mount -t tmpfs -o mode=0700,size=25% tmpfs /run/live/rw
+mkdir /run/live/rw/upper /run/live/rw/work
+mount -t overlay -o lowerdir=/run/live/base,upperdir=/run/live/rw/upper,workdir=/run/live/rw/work overlay /newroot
+cp -a /overlay/. /newroot/
+enable() {
+    level=$1
+    shift
+    for service; do
+        [ -x "/newroot/etc/init.d/$service" ] || fail "missing service $service"
+        ln -s "/etc/init.d/$service" "/newroot/etc/runlevels/$level/$service"
+    done
+}
+enable sysinit devfs procfs sysfs udev udev-trigger udev-settle
+enable boot hostname disk-policy
+enable default seatd kiosk
+enable shutdown killprocs
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=10% tmpfs /newroot/tmp
+protect-block --scan
+echo "SILICON: verified $DIGEST, boot medium unmounted"
+for point in run sys proc dev; do
+    mount -o move "/$point" "/newroot/$point"
+done
+exec switch_root /newroot /sbin/init

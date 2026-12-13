@@ -16,11 +16,11 @@
   <a href="LICENSE">GPLv3</a>
 </p>
 
-**Developer preview** · Read live hardware data on Linux or explore simulated machines on Linux and macOS. The bootable USB image is still in development.
+**Bootable developer preview** · The x86_64 Alpine ISO boots into the dashboard under UEFI and legacy BIOS in QEMU. USB removal and physical PC testing are still ahead.
 
 ![Siliconoscopy’s System screen showing a simulated laptop’s CPU, memory slots, motherboard and BIOS](assets/screenshots/overview.png)
 
-Siliconoscopy is being built for PCs that won’t boot, have a blank drive, or need a health check before a handoff. The planned Alpine Linux image will boot from USB, run from RAM and protect internal drives against writes. The current preview runs inside an existing operating system.
+Siliconoscopy is being built for PCs that won’t boot, have a blank drive, or need a health check before a handoff. The live image runs from RAM. In an offline QEMU test it protected a writable virtual NVMe disk and mounted its FAT16 partition read-only. You can also run the dashboard inside an existing OS. Launching the app alone leaves the host’s disk settings unchanged.
 
 ## Quick start
 
@@ -61,7 +61,7 @@ Press **3** to inspect the recorded SMART failure. The drive’s temperature and
 | --- | --- |
 | **System** | CPU model, cores, online threads, clock speeds, usable and available memory, motherboard and BIOS details |
 | **[Sensors](assets/screenshots/sensors.png)** | Current, minimum and maximum temperatures and fan speeds over the last 60 seconds, with gaps in the graph for missing readings |
-| **Storage** | Drive models and capacities from Linux, plus health, wear, temperature and hours from recorded SMART data |
+| **Storage** | Drive models, capacities and the kernel’s read-only flag, plus health, wear, temperature and hours from recorded SMART data |
 | **Battery** | Per-pack health, capacity, charge or discharge status, voltage, power and cycle count |
 
 Hardware support depends on the drivers and firmware. Live SMART queries and detailed memory-slot inspection are planned. The preview uses recorded `smartctl` and `dmidecode` output for those fields.
@@ -72,7 +72,7 @@ Hardware support depends on the drivers and firmware. Live SMART queries and det
 - Press **Enter** for the full value, source and UTC timestamp. **Esc** closes the dialog or exits from the main screen.
 - Press **S** to open Sensors, then press it again to cycle through channels. In sample mode, **D** pauses sampling for five seconds while you keep navigating.
 
-You can also click a section or a row. Click the selected row again to see its details.
+You can also click a section or a row. Click the selected row again to see its details. In the live ISO, exiting the dashboard powers down the guest and clears its temporary reports.
 
 ## Reports
 
@@ -93,7 +93,7 @@ Linux stores reports in RAM under `/tmp` or `/dev/shm`. **Copy any report you wa
 ## Roadmap
 
 - [x] Linux dashboard, simulated machines, sensor history and offline reports
-- [ ] Boot an Alpine Linux image into RAM and verify internal drive write protection
+- [x] Boot Alpine Linux from RAM and verify write protection on a disposable virtual NVMe disk
 - [ ] Add live SMART and memory-slot queries, read-only storage benchmarks and USB report export
 - [ ] Add CPU and memory stress tests with emergency stop, plus display, keyboard and stereo checks
 - [ ] Validate BIOS and UEFI boot in QEMU and on physical Intel and AMD PCs
@@ -107,6 +107,16 @@ The [sampler](src/app/sampler.cpp) runs the [hardware collectors](src/collectors
 ```
 
 The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery, battery calculations, SMART failures, and consistency between the HTML and JSON reports. Run `./scripts/run-host --help` for all launch options.
+
+### Build and test the live image
+
+Use a dedicated Alpine 3.25 x86_64 build VM with the main and community repositories enabled. The [VM launcher](scripts/dev-vm) uses a private disk at `.vm/dev.qcow2`. The [SSH wrapper](scripts/guest) expects root SSH access using the local `.vm/id_ed25519` key for image assembly. Create a regular `dev` user in the guest for compilation. Keep the key and disk private. The build needs network access for dependencies and the Alpine mkimage script.
+
+1. Start `./scripts/dev-vm -display none` and wait for the guest login prompt.
+2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day3/siliconoscopy-x86_64.iso` with a SHA-256 file.
+3. Shut down the builder with `./scripts/guest poweroff`. Once it exits, run `./scripts/test-iso` on the host. This requires Python 3 and QEMU with x86_64 EDK II firmware. Set `QEMU_DATA` to QEMU’s firmware directory if needed.
+
+The [offline test](scripts/test-iso) creates a temporary NVMe image, checks read-only flags and write denial, ejects the virtual CD before report export and compares QEMU counters and disk hashes. It defaults to UEFI. Run `./scripts/test-iso --bios` for legacy BIOS. Keep this prototype in QEMU until the remaining storage and hardware tests pass.
 
 ## License
 

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+# Open a real controlling terminal for seatd. Preserve a console log for failures.
+exec 3>/dev/console
+echo "SILICON: starting dashboard" >&3
+log=/run/silicon-session.log
+: >"$log"
+chown diag:diag "$log"
+tail -n +1 -f "$log" >&3 &
+logger=$!
+trap 'kill "$logger" 2>/dev/null || true' EXIT
+if setsid openvt -s -e -- su diag -c '/usr/local/bin/session >/run/silicon-session.log 2>&1' 3>&-; then
+    echo "SILICON: dashboard closed, powering off" >&3
+    poweroff
+else
+    cat "$log" >&3
+    echo "SILICON: kiosk failed" >&3
+    exit 1
+fi

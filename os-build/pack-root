@@ -1,0 +1,40 @@
+#!/bin/sh
+# Run as root inside a disposable Alpine x86_64 build VM.
+set -eu
+set -o pipefail
+os=$(cd "$(dirname "$0")" && pwd)
+[ "$(apk --print-arch)" = x86_64 ]
+[ "$(id -u)" = 0 ]
+build=${1:?pass the CMake build directory}
+payload=${2:?pass a private payload directory}
+mkdir -p "$payload"
+root=$PWD/root
+mkdir -p "$root/etc/apk"
+cp -r /etc/apk/keys "$os/packages/repositories" "$root/etc/apk/"
+apk --root "$root" --no-cache --no-progress add --initdb $(cat "$os/packages/live.txt")
+apk --root "$root" list --installed | sort >installed.txt
+awk '{print $1}' installed.txt | LC_ALL=C sort >resolved.lock
+diff -u "$os/packages/live.lock" resolved.lock
+test -f "$root/boot/vmlinuz-lts"
+test -f "$root/usr/lib/libGL.so.1"
+test -d "$root/lib/firmware"
+test -f "$root/lib/modules/$(ls "$root/lib/modules")/modules.dep.bin"
+if ! chroot "$root" id diag >/dev/null 2>&1; then
+    chroot "$root" adduser -D -h /home/diag diag
+    for group in seat audio render video; do chroot "$root" addgroup diag "$group"; done
+fi
+case " $(chroot "$root" id -Gn diag) " in *" disk "*) exit 1 ;; esac
+# Never include credentials, active services, or configuration from the builder.
+: >"$root/etc/fstab"
+echo siliconoscopy >"$root/etc/hostname"
+install -m755 "$build/siliconoscopy" "$root/usr/local/bin/siliconoscopy"
+strip "$root/usr/local/bin/siliconoscopy"
+mkdir -p "$root/usr/local/bin/fonts"
+install -m644 "$build"/imgui-LICENSE.txt "$build"/json-LICENSE.txt "$root/usr/local/bin"
+install -m644 "$build"/fonts/IBMPlexMono-* "$root/usr/local/bin/fonts"
+# Include the full installed driver and firmware trees. The kernel, early
+# microcode and our custom initramfs are stored separately on the ISO.
+mksquashfs "$root" "$payload/root.squashfs" -noappend -comp zstd -Xcompression-level 1 \
+    -processors 2 -mem 96M -no-progress -e boot
+cd "$payload"
+sha256sum root.squashfs >root.sha256

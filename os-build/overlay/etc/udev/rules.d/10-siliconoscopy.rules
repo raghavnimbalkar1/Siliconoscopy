@@ -1,0 +1,1 @@
+SUBSYSTEM=="block", ACTION=="add|change", RUN+="/usr/local/sbin/protect-block %k"

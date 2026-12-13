@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Boot the built disc offline. The only writable disk is created here."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+OUT = Path(__file__).resolve().parents[1] / "out/day3"
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def make_fixture(path):
+    """One MBR partition with a 16 MiB FAT16 volume and a known marker."""
+    start, sectors = 2048, 32768
+    with path.open("xb") as disk:
+        disk.truncate((start + sectors) * 512)
+        disk.seek(446)
+        disk.write(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 6, b"\xfe\xff\xff", start, sectors))
+        disk.seek(510)
+        disk.write(b"\x55\xaa")
+        offset = start * 512
+        disk.seek(offset)
+        disk.write(b"\xeb\x3c\x90MSDOS5.0")
+        # Two-sector clusters, one reserved sector, two FATs, 512 root entries.
+        disk.write(struct.pack("<HBHBHHBHHHII", 512, 2, 1, 2, 512, sectors, 248, 64, 63, 255, start, 0))
+        disk.write(b"\x80\x00\x29ABCDSILICONTESTFAT16   ")
+        disk.seek(offset + 510)
+        disk.write(b"\x55\xaa")
+        for sector in (1, 65):
+            disk.seek(offset + sector * 512)
+            disk.write(b"\xf8\xff\xff\xff\xff\xff")
+        disk.seek(offset + 129 * 512)
+        disk.write(b"PROBE   TXT\x20" + bytes(14) + struct.pack("<HI", 2, 16))
+        disk.seek(offset + 161 * 512)
+        disk.write(b"SILICONOSCOPY-QA")
+
+
+def firmware():
+    if "QEMU_DATA" in os.environ:
+        return Path(os.environ["QEMU_DATA"])
+    return Path(shutil.which("qemu-system-x86_64")).resolve().parents[1] / "share/qemu"
+
+
+def launch(tmp, iso, mode, serial):
+    args = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg", "-cpu", "max",
+            "-smp", "2", "-m", "2048", "-display", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
+            "-vga", "virtio", "-device", "qemu-xhci", "-device", "usb-tablet",
+            "-smbios", "type=1,manufacturer=QEMU,product=Siliconoscopy-QA",
+            "-drive", "id=internal,file=fixture.img,if=none,format=raw",
+            "-device", "nvme,drive=internal,serial=SILICONOSCOPY-QA",
+            "-drive", f"id=live,media=cdrom,readonly=on,format=raw,file={iso}",
+            "-boot", "order=d", "-serial", "file:" + str(serial),
+            "-qmp", "unix:control.sock,server=on,wait=off"]
+    if mode == "uefi":
+        data = firmware()
+        shutil.copyfile(data / "edk2-i386-vars.fd", tmp / "vars.fd")
+        args += ["-drive", "if=pflash,format=raw,readonly=on,file=" + str(data / "edk2-x86_64-code.fd"),
+                 "-drive", "if=pflash,format=raw,file=vars.fd"]
+    return subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL)
+
+
+def verify(vm, tmp, mode, serial, result):
+    def log():
+        return serial.read_text(errors="replace")
+
+    with socket.socket(socket.AF_UNIX) as sock:
+        deadline = time.monotonic() + 300
+        while not (tmp / "control.sock").exists():
+            if vm.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("QEMU did not start")
+            time.sleep(.2)
+        sock.settimeout(15)
+        sock.connect(str(tmp / "control.sock"))
+        stream = sock.makefile("rb")
+        json.loads(stream.readline())
+
+        def qmp(command, **args):
+            sock.sendall((json.dumps({"execute": command, "arguments": args}) + "\n").encode())
+            while True:
+                reply = json.loads(stream.readline())
+                if "error" in reply:
+                    raise RuntimeError(reply["error"])
+                if "return" in reply:
+                    return reply["return"]
+
+        def counters():
+            stats = next(dev["stats"] for dev in qmp("query-blockstats") if dev["device"] == "internal")
+            result["disk"] = stats
+            if any(stats[key] for key in ("wr_bytes", "wr_operations", "unmap_operations",
+                                          "failed_wr_operations", "failed_unmap_operations")):
+                raise RuntimeError("The guest issued writes or discards")
+
+        def wait_for(token, timeout=240):
+            limit = time.monotonic() + timeout
+            while token not in log():
+                if vm.poll() is not None or time.monotonic() > limit or any(
+                        error in log() for error in ("BOOT FAILED", "Kernel panic", "policy failed", "kiosk failed")):
+                    raise RuntimeError("Boot stopped before " + token)
+                counters()
+                time.sleep(1)
+            print("Verified", token, flush=True)
+
+        def key(name):
+            qmp("send-key", keys=[{"type": "qcode", "data": name}])
+            time.sleep(1.5)
+
+        qmp("qmp_capabilities")
+        disk = next(dev for dev in qmp("query-block") if dev["device"] == "internal")
+        if disk["inserted"]["ro"]:
+            raise RuntimeError("QEMU is hiding guest writes")
+        result["host_disk_writable"] = True
+        wait_for("SILICON: initramfs")
+        wait_for("boot medium unmounted")
+        wait_for("Video wayland")
+        for token in ("SILICON: " + mode.upper(), "root=overlay payload=tmpfs upper=tmpfs swap=off",
+                      "loop=/run/live/root.squashfs", "block nvme0n1 ro=1 ioctl=1",
+                      "block nvme0n1p1 ro=1 ioctl=1", "mount nvme0n1p1 vfat ro,",
+                      "disposable write denied (EROFS)", "disk policy ready", "(diag)"):
+            wait_for(token, 3)
+        time.sleep(3)
+        qmp("screendump", filename=str(OUT / (mode + "-system.png")), format="png")
+        # Prove that the still-running app no longer needs the ISO.
+        qmp("eject", device="live", force=True)
+        if any("inserted" in dev for dev in qmp("query-block") if dev["device"] == "live"):
+            raise RuntimeError("Boot disc is still inserted")
+        result["disc_ejected"] = True
+        key("3")
+        qmp("screendump", filename=str(OUT / (mode + "-storage.png")), format="png")
+        key("e")
+        wait_for("Report saved in /tmp/", 20)
+        qmp("screendump", filename=str(OUT / (mode + "-export.png")), format="png")
+        key("esc")
+        counters()
+        qmp("send-key", keys=[{"type": "qcode", "data": "esc"}])
+        shutdown = time.monotonic() + 60
+        while qmp("query-status")["status"] != "shutdown":
+            if time.monotonic() > shutdown:
+                raise RuntimeError("Guest did not power down")
+            time.sleep(.5)
+        counters()
+        qmp("quit")
+        if vm.wait(timeout=15) != 0 or "dashboard closed" not in log():
+            raise RuntimeError("Unclean shutdown")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bios", action="store_true", help="use legacy BIOS instead of UEFI")
+    args = parser.parse_args()
+    mode = "bios" if args.bios else "uefi"
+    iso = OUT / "siliconoscopy-x86_64.iso"
+    if not iso.is_file():
+        parser.error("Build the ISO first with scripts/build-iso")
+    serial = OUT / (mode + ".log")
+    serial.write_bytes(b"")
+    with tempfile.TemporaryDirectory(prefix="sctest-", dir="/tmp") as folder:
+        tmp = Path(folder)
+        disk = tmp / "fixture.img"
+        make_fixture(disk)
+        result = {"mode": mode, "iso_sha256": digest(iso), "before": digest(disk), "passed": False}
+        vm = launch(tmp, iso, mode, serial)
+        try:
+            verify(vm, tmp, mode, serial, result)
+            result["passed"] = True
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+                vm.wait(timeout=15)
+            result["after"] = digest(disk)
+            result["passed"] &= result["before"] == result["after"]
+            (OUT / (mode + ".json")).write_text(json.dumps(result, indent=2) + "\n")
+            if not result["passed"]:
+                print(serial.read_text(errors="replace")[-1400:])
+        if not result["passed"]:
+            raise RuntimeError("Disposable disk changed")
+        print("Clean shutdown, zero writes or discards, unchanged SHA-256", result["after"])
+
+
+if __name__ == "__main__":
+    main()

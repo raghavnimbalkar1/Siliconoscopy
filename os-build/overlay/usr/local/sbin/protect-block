@@ -1,0 +1,31 @@
+#!/bin/sh
+# Shared by initramfs, OpenRC coldplug and eudev. Only ever tighten access.
+set -eu
+protect() {
+    case "$1" in
+        ""|*[!A-Za-z0-9._!-]*) return 1 ;;
+        loop[0-9]*|ram[0-9]*|zram[0-9]*|sr[0-9]*|*rpmb) return 0 ;;
+    esac
+    sys=/sys/class/block/$1
+    dev=/dev/$1
+    [ -b "$dev" ] && [ -r "$sys/ro" ] || return 1
+    if [ "$(cat "$sys/ro")" != 1 ]; then
+        blockdev --setro "$dev" || return 1
+    fi
+    [ "$(blockdev --getro "$dev")" = 1 ] && [ "$(cat "$sys/ro")" = 1 ]
+}
+
+guard() {
+    if ! protect "$1"; then
+        echo "SILICON: guard failed on $1" >/dev/console
+        exit 1
+    fi
+}
+case "${1:-}" in
+    --scan)
+        for entry in /sys/class/block/*; do
+            [ -e "$entry" ] || continue
+            guard "${entry##*/}"
+        done ;;
+    *) guard "$1" ;;
+esac
