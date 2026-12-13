@@ -1,0 +1,23 @@
+processor : 0
+model name : Example desktop CPU
+physical id : 0
+core id : 0
+cpu MHz : 2199.50
+
+processor : 1
+model name : Example desktop CPU
+physical id : 0
+core id : 0
+cpu MHz : 2199.50
+
+processor : 2
+model name : Example desktop CPU
+physical id : 0
+core id : 0
+cpu MHz : 2199.50
+
+processor : 3
+model name : Example desktop CPU
+physical id : 0
+core id : 0
+cpu MHz : 2199.50

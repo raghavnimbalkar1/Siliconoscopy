@@ -1,0 +1,12 @@
+Physical Memory Array
+    Number Of Devices: 2
+
+Memory Device
+    Size: 16 GB
+    Locator: DIMM 0
+    Speed: 3200 MT/s
+    Configured Memory Speed: 3200 MT/s
+
+Memory Device
+    Size: No Module Installed
+    Locator: DIMM 1

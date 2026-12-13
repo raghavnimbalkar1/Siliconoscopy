@@ -1,0 +1,7 @@
+{
+  "smartctl": { "exit_status": 0 },
+  "smart_status": { "passed": true },
+  "nvme_smart_health_information_log": {
+    "percentage_used": 4, "power_on_hours": 2148, "temperature": 33
+  }
+}

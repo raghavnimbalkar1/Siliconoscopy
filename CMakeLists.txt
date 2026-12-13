@@ -12,6 +12,15 @@ FetchContent_Declare(imgui
     URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
 )
 FetchContent_MakeAvailable(imgui)
+FetchContent_Declare(nlohmann_json
+    URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+    URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
+    SOURCE_SUBDIR single_include
+)
+FetchContent_MakeAvailable(nlohmann_json)
+add_library(json_headers INTERFACE)
+target_include_directories(json_headers SYSTEM INTERFACE ${nlohmann_json_SOURCE_DIR}/single_include)
+
 add_library(imgui_sdl STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -23,11 +32,19 @@ add_library(imgui_sdl STATIC
 target_include_directories(imgui_sdl PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui_sdl PUBLIC SDL2::SDL2)
 
-add_library(telemetry STATIC src/collectors/temperature.cpp)
+add_library(telemetry STATIC
+    src/collectors/battery.cpp
+    src/collectors/diagnostics.cpp
+    src/collectors/sensors.cpp
+    src/collectors/storage.cpp
+    src/collectors/system.cpp
+    src/collectors/temperature.cpp
+    src/report/export.cpp
+)
 target_compile_features(telemetry PUBLIC cxx_std_20)
 target_compile_options(telemetry PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(telemetry PUBLIC src)
-target_link_libraries(telemetry PUBLIC Threads::Threads)
+target_link_libraries(telemetry PUBLIC Threads::Threads PRIVATE json_headers)
 
 add_executable(siliconoscopy src/app/main.cpp src/ui/dashboard.cpp)
 target_compile_options(siliconoscopy PRIVATE -Wall -Wextra -Wpedantic)
@@ -39,11 +56,19 @@ if(BUILD_TESTING)
     target_link_libraries(test_temperature PRIVATE telemetry)
     add_test(NAME temperature COMMAND test_temperature)
     set_tests_properties(temperature PROPERTIES TIMEOUT 20)
+    add_executable(test_diagnostics tests/diagnostics.cpp)
+    target_link_libraries(test_diagnostics PRIVATE telemetry json_headers)
+    foreach(scenario IN ITEMS laptop desktop missing-sensor failing-disk battery smart report)
+        add_test(NAME diagnostics.${scenario}
+                 COMMAND test_diagnostics ${scenario} "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    endforeach()
 endif()
 
 # Use the same relative assets in the build directory and installed bundle.
 file(COPY assets/fonts DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" imgui-LICENSE.txt COPYONLY)
+configure_file("${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" json-LICENSE.txt COPYONLY)
 install(TARGETS siliconoscopy RUNTIME DESTINATION bin)
 install(DIRECTORY assets/fonts DESTINATION bin)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imgui-LICENSE.txt" DESTINATION bin)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imgui-LICENSE.txt"
+              "${CMAKE_CURRENT_BINARY_DIR}/json-LICENSE.txt" DESTINATION bin)

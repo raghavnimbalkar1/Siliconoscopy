@@ -1,0 +1,9 @@
+{
+  "smartctl": { "exit_status": 0 },
+  "smart_status": { "passed": true },
+  "temperature": { "current": 35 },
+  "power_on_time": { "hours": 1200 },
+  "ata_smart_attributes": { "table": [
+    { "id": 233, "name": "Vendor_Specific", "raw": { "value": 93 } }
+  ] }
+}

@@ -1,0 +1,6 @@
+{
+  "smartctl": { "exit_status": 76 },
+  "smart_status": { "passed": false },
+  "power_on_time": { "hours": 61300 },
+  "temperature": { "current": 46 }
+}
