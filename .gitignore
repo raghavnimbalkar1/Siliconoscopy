@@ -1,5 +1,6 @@
-# Local project notes, including the root README and nested Markdown files
+# Keep project notes local. Publish only the repository landing page.
 *.[mM][dD]
+!/README.md
 /docs/kernel-modules.txt
 
 # Local build output, QEMU disks and diagnostic captures
