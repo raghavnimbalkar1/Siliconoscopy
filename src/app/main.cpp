@@ -1,4 +1,5 @@
 #include "ui/dashboard.hpp"
+#include "report/export.hpp"
 
 #include <SDL.h>
 #include <imgui_impl_sdl2.h>
@@ -51,14 +52,14 @@ struct Session {
     }
 };
 
-void run(const std::filesystem::path& fixture) {
+void run(const Source& source) {
     using namespace std::chrono;
     Session session;
     session.open();
     std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
     if (!base) throw std::runtime_error(SDL_GetError());
-    Dashboard dashboard(fixture, std::filesystem::path(base.get()) / "fonts");
-    TemperatureSampler sampler(fixture);
+    Dashboard dashboard(std::filesystem::path(base.get()) / "fonts");
+    Sampler sampler(source);
 
     bool running = true;
     while (running) {
@@ -86,12 +87,27 @@ void run(const std::filesystem::path& fixture) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3 || std::string_view(argv[1]) != "--fixtures") {
-        std::cerr << "Usage: siliconoscopy --fixtures <directory>\n";
+    using namespace siliconoscopy;
+    const bool exportOnly = argc > 1 && std::string_view(argv[argc - 1]) == "--report";
+    const int count = argc - (exportOnly ? 1 : 0);
+    Source source;
+    if (count == 3 && std::string_view(argv[1]) == "--fixtures") {
+        source.root = argv[2];
+    } else if (count == 2 && std::string_view(argv[1]) == "--live") {
+#ifdef __linux__
+        source = {"/", false};
+#else
+        std::cerr << "Live collection requires Linux. Use --fixtures tests/fixtures/laptop on macOS.\n";
+        return 2;
+#endif
+    } else {
+        std::cerr << "Usage: siliconoscopy (--live | --fixtures <directory>) [--report]\n";
         return 2;
     }
     try {
-        run(argv[2]);
+        if (!std::filesystem::is_directory(source.root)) throw std::runtime_error("Input directory unavailable");
+        if (exportOnly) std::cout << report::save(collect(source)).string() << '\n';
+        else run(source);
     } catch (const std::exception& error) {
         std::cerr << "Siliconoscopy: " << error.what() << '\n';
         return 1;

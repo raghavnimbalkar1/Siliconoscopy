@@ -1,4 +1,4 @@
-#include "collectors/temperature.hpp"
+#include "app/sampler.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -21,6 +21,7 @@ struct Fixture {
     Fixture() {
         check(fs::create_directory(root), "Fixture already exists");
         fs::create_directories(input.parent_path());
+        std::ofstream(input.parent_path() / "temp1_label") << "Package id 0";
     }
     ~Fixture() {
         std::error_code ignored;
@@ -33,7 +34,7 @@ struct Fixture {
 };
 
 template<class Predicate>
-auto awaitReading(const TemperatureSampler& sampler, Predicate ready) {
+auto awaitReading(const Sampler& sampler, Predicate ready) {
     const auto deadline = Clock::now() + 3s;
     do {
         auto sample = sampler.snapshot();
@@ -47,21 +48,21 @@ auto awaitReading(const TemperatureSampler& sampler, Predicate ready) {
 int main() try {
     Fixture fixture;
     fixture.write("42500");
-    auto sampler = std::make_unique<TemperatureSampler>(fixture.root);
-    auto original = awaitReading(*sampler, [](auto& data) { return data.history.back().celsius == 42.5; });
+    auto sampler = std::make_unique<Sampler>(Source{fixture.root});
+    auto original = awaitReading(*sampler, [](auto& data) { return data.history.begin()->second.back().value == 42.5; });
 
     fixture.write("47300");
-    awaitReading(*sampler, [](auto& data) { return data.history.back().celsius == 47.3; });
-    check(original->history.back().celsius == 42.5, "An earlier snapshot changed");
+    awaitReading(*sampler, [](auto& data) { return data.history.begin()->second.back().value == 47.3; });
+    check(original->history.begin()->second.back().value == 42.5, "An earlier snapshot changed");
 
     fs::remove(fixture.input);
-    auto missing = awaitReading(*sampler, [](auto& data) { return data.error == "Sensor unavailable"; });
-    check(!missing->history.back().celsius, "Missing sensor should leave a gap");
+    auto missing = awaitReading(*sampler, [](auto& data) { return data.capture.sensors.at(0).reason == "Sensor unavailable"; });
+    check(!missing->history.begin()->second.back().value, "Missing sensor should leave a gap");
     fixture.write("42xyz");
-    auto invalid = awaitReading(*sampler, [](auto& data) { return data.error == "Invalid sensor value"; });
-    check(!invalid->history.back().celsius, "Malformed reading should leave a gap");
+    auto invalid = awaitReading(*sampler, [](auto& data) { return data.capture.sensors.at(0).reason == "Invalid sensor value"; });
+    check(!invalid->history.begin()->second.back().value, "Malformed reading should leave a gap");
     fixture.write("0");
-    awaitReading(*sampler, [](auto& data) { return data.error.empty() && data.history.back().celsius == 0; });
+    awaitReading(*sampler, [](auto& data) { return data.capture.sensors.at(0).reason.empty() && data.history.begin()->second.back().value == 0; });
 
     sampler->delayFiveSeconds();
     auto paused = awaitReading(*sampler, [](auto& data) { return data.resumeAt > Clock::now(); });

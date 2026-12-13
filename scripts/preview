@@ -2,13 +2,19 @@
 # Copy only development inputs, keeping the Mac's ignored files and credentials local.
 set -eu
 cd "$(dirname "$0")/.."
+case "${1:-laptop}" in
+    --live) mode=--live ;;
+    laptop|desktop|failing-disk|missing-sensor) mode="--fixtures tests/fixtures/${1:-laptop}" ;;
+    *) echo "Usage: scripts/preview [--live|laptop|desktop|failing-disk|missing-sensor]" >&2; exit 2 ;;
+esac
 scripts/guest 'mkdir -p /home/dev/Siliconoscopy && chown dev:dev /home/dev/Siliconoscopy'
 COPYFILE_DISABLE=1 tar -cf - CMakeLists.txt assets src tests scripts/run-host |
     scripts/guest 'su dev -c "tar -xf - -C /home/dev/Siliconoscopy"'
 scripts/guest 'su dev -c "cd /home/dev/Siliconoscopy && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build --parallel 1"'
 # Attach a fresh session to a free VT, then restore the previous console on exit.
 # Direct exec lets SSH report Cage's status without openvt racing seatd at teardown.
-scripts/guest 'set -eu
+scripts/guest "mode='$mode'"'
+    set -eu
     install -d -o dev -g dev -m 700 /run/siliconoscopy
     previous=$(fgconsole)
     trap "chvt $previous" EXIT
@@ -16,7 +22,7 @@ scripts/guest 'set -eu
     setsid openvt -s -e -- su dev -c "cd /home/dev/Siliconoscopy &&
         XDG_RUNTIME_DIR=/run/siliconoscopy LIBSEAT_BACKEND=seatd WLR_RENDERER=pixman \
         SDL_RENDER_DRIVER=software SDL_VIDEODRIVER=wayland \
-        cage -- ./build/siliconoscopy --fixtures tests/fixtures/laptop >build/preview.log 2>&1" || status=$?
+        cage -- ./build/siliconoscopy $mode >build/preview.log 2>&1" || status=$?
     if [ "$status" -ne 0 ]; then
         su dev -c "cat /home/dev/Siliconoscopy/build/preview.log"
     else

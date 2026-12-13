@@ -33,12 +33,12 @@ target_include_directories(imgui_sdl PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_D
 target_link_libraries(imgui_sdl PUBLIC SDL2::SDL2)
 
 add_library(telemetry STATIC
+    src/app/sampler.cpp
     src/collectors/battery.cpp
     src/collectors/diagnostics.cpp
     src/collectors/sensors.cpp
     src/collectors/storage.cpp
     src/collectors/system.cpp
-    src/collectors/temperature.cpp
     src/report/export.cpp
 )
 target_compile_features(telemetry PUBLIC cxx_std_20)
@@ -52,10 +52,10 @@ target_link_libraries(siliconoscopy PRIVATE imgui_sdl telemetry)
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(test_temperature tests/temperature.cpp)
-    target_link_libraries(test_temperature PRIVATE telemetry)
-    add_test(NAME temperature COMMAND test_temperature)
-    set_tests_properties(temperature PROPERTIES TIMEOUT 20)
+    add_executable(test_sampler tests/sampler.cpp)
+    target_link_libraries(test_sampler PRIVATE telemetry)
+    add_test(NAME sampler COMMAND test_sampler)
+    set_tests_properties(sampler PROPERTIES TIMEOUT 20)
     add_executable(test_diagnostics tests/diagnostics.cpp)
     target_link_libraries(test_diagnostics PRIVATE telemetry json_headers)
     foreach(scenario IN ITEMS laptop desktop missing-sensor failing-disk battery smart report)

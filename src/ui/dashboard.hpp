@@ -1,26 +1,26 @@
 #pragma once
 
-#include "collectors/temperature.hpp"
+#include "app/sampler.hpp"
 #include <imgui.h>
-#include <array>
-#include <vector>
+#include <future>
 
 namespace siliconoscopy {
 
 class Dashboard {
 public:
-    Dashboard(const std::filesystem::path& fixture, const std::filesystem::path& fonts);
-    bool draw(TemperatureSampler& sampler);
+    explicit Dashboard(const std::filesystem::path& fonts);
+    bool draw(Sampler& sampler);
 
 private:
-    struct Fact {
-        std::string label;
-        std::string value;
-    };
-    void temperature(const Telemetry& data, TemperatureSampler& sampler, ImVec2 origin, ImVec2 size);
-    void facts(ImVec2 origin, float width);
+    void chart(const Telemetry& data, Sampler& sampler, ImVec2 origin, ImVec2 size);
+    void facts(const Capture& capture, ImVec2 origin, float width);
+    void exportButton(const std::shared_ptr<const Telemetry>& snapshot, ImVec2 origin);
 
-    std::array<std::vector<Fact>, 6> panels_;
+    std::future<std::filesystem::path> exportJob_;
+    std::string exportMessage_;
+    std::string exportPath_;
+    std::string sensorSource_;
+    int page_ = 0;
     ImFont* regular_;
     ImFont* bold_;
     ImFont* heading_;

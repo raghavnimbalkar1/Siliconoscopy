@@ -1,6 +1,21 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = --help ]; then
+    cat <<'USAGE'
+Usage: scripts/run-host [--test | (--fixtures DIRECTORY | --live) [--report]]
+
+  No arguments         Preview the simulated laptop
+  --fixtures DIRECTORY Read a sample system under tests/fixtures
+  --live               Read the running Linux system without elevated privileges
+  --report             Save a temporary HTML/JSON pair and exit without a window
+  --test               Run the collector and report tests
+
+Requires C++20, CMake 3.20+, Ninja, SDL2 development files and network
+access for the initial download of the pinned ImGui and JSON sources.
+USAGE
+    exit 0
+fi
 if [ "$(uname -s)" = Darwin ]; then
     # Prefer the optional local tool installation on the development Mac.
     if [ -d .vm/host-tools ]; then
@@ -16,6 +31,11 @@ fi
 if [ "$#" -eq 0 ]; then
     set -- --fixtures tests/fixtures/laptop
 fi
+for argument do
+    if [ "$argument" = --report ]; then
+        exec ./build/siliconoscopy "$@"
+    fi
+done
 if [ "$(uname -s)" = Linux ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     export SDL_VIDEODRIVER=wayland
     exec cage -- ./build/siliconoscopy "$@"

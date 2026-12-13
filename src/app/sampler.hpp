@@ -1,9 +1,11 @@
 #pragma once
 
+#include "collectors/diagnostics.hpp"
+
 #include <chrono>
 #include <condition_variable>
 #include <deque>
-#include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,27 +18,25 @@ using Clock = std::chrono::steady_clock;
 
 struct Reading {
     Clock::time_point time;
-    std::optional<double> celsius;
+    std::optional<double> value;
 };
 
 struct Telemetry {
-    std::string chip;
-    std::string channel;
-    std::string error;
-    std::deque<Reading> history;
+    Capture capture;
+    std::map<std::string, std::deque<Reading>> history;
     Clock::time_point resumeAt{};
 };
 
-class TemperatureSampler {
+class Sampler {
 public:
-    explicit TemperatureSampler(std::filesystem::path fixture);
-    ~TemperatureSampler();
+    explicit Sampler(Source source);
+    ~Sampler();
 
     std::shared_ptr<const Telemetry> snapshot() const;
     void delayFiveSeconds();
 
 private:
-    void sample(const std::filesystem::path& fixture);
+    void sample(const Source& source);
     void publish(const Telemetry& data);
 
     mutable std::mutex mutex_;
