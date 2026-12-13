@@ -18,7 +18,7 @@
 
 **Developer preview** · Read live hardware data on Linux or explore simulated machines on Linux and macOS. The bootable USB image is still in development.
 
-![Siliconoscopy displaying a simulated laptop’s CPU temperature over the last minute, core count, clock speeds and usable memory](assets/screenshots/overview.png)
+![Siliconoscopy’s System screen showing a simulated laptop’s CPU, memory slots, motherboard and BIOS](assets/screenshots/overview.png)
 
 Siliconoscopy is being built for PCs that won’t boot, have a blank drive, or need a health check before a handoff. The planned Alpine Linux image will boot from USB, run from RAM and protect internal drives against writes. The current preview runs inside an existing operating system.
 
@@ -45,7 +45,7 @@ The first launch opens a simulated laptop. Press **4** to see how a battery with
 ./scripts/run-host --live
 ```
 
-Run as a regular user. Live mode reads the running kernel’s `/proc` and `/sys` interfaces. Inside a VM, it sees the virtual hardware exposed to the guest. The badge at the top of the dashboard identifies the data source.
+Run as a regular user. Live mode reads the running kernel’s `/proc` and `/sys` interfaces. Inside a VM, it sees the virtual hardware exposed to the guest. The top line shows **LIVE LINUX** or **SIMULATED DATA** next to the sample time.
 
 ### Try a failing drive
 
@@ -59,18 +59,24 @@ Press **3** to inspect the recorded SMART failure. The drive’s temperature and
 
 | View | Available in the preview |
 | --- | --- |
-| **Overview** | CPU model, cores, online threads, clock speeds, usable and available memory, motherboard and BIOS details |
-| **Thermals** | A rolling 60-second graph for temperatures and fan speeds, with gaps for missing readings |
+| **System** | CPU model, cores, online threads, clock speeds, usable and available memory, motherboard and BIOS details |
+| **[Sensors](assets/screenshots/sensors.png)** | Current, minimum and maximum temperatures and fan speeds over the last 60 seconds, with gaps in the graph for missing readings |
 | **Storage** | Drive models and capacities from Linux, plus health, wear, temperature and hours from recorded SMART data |
 | **Battery** | Per-pack health, capacity, charge or discharge status, voltage, power and cycle count |
 
-Hardware support depends on the drivers and firmware. Hover over a reading to see its source and timestamp. Live SMART queries and detailed memory-slot inspection are planned. The preview uses recorded `smartctl` and `dmidecode` output for those fields.
+Hardware support depends on the drivers and firmware. Live SMART queries and detailed memory-slot inspection are planned. The preview uses recorded `smartctl` and `dmidecode` output for those fields.
 
-**Keyboard controls** · **1–6** select a tab, **← / →** turn pages, **S** cycles sensors, **E** exports a report, and **Esc** closes the dialog or exits. In sample mode, press **D** to pause sampling for five seconds while you keep navigating.
+### Keyboard controls
+
+- Use **1–6** or **← / →** to change sections. Press **↑ / ↓** to select a reading. Its source appears below the table.
+- Press **Enter** for the full value, source and UTC timestamp. **Esc** closes the dialog or exits from the main screen.
+- Press **S** to open Sensors, then press it again to cycle through channels. In sample mode, **D** pauses sampling for five seconds while you keep navigating.
+
+You can also click a section or a row. Click the selected row again to see its details.
 
 ## Reports
 
-Choose **Export report** in the dashboard, or generate a report without opening a window.
+Press **E** or click **Export** to save both files. Press **C** in the confirmation dialog to copy the folder path. You can also generate a report without opening a window.
 
 ```sh
 # Current machine, Linux only
@@ -100,8 +106,8 @@ The [sampler](src/app/sampler.cpp) runs the [hardware collectors](src/collectors
 ./scripts/run-host --test
 ```
 
-The [tests](tests) cover sensor loss and recovery, battery calculations, SMART failures, and consistency between the HTML and JSON reports. Run `./scripts/run-host --help` for all launch options.
+The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery, battery calculations, SMART failures, and consistency between the HTML and JSON reports. Run `./scripts/run-host --help` for all launch options.
 
 ## License
 
-Siliconoscopy is licensed under the [GNU General Public License v3.0](LICENSE). The bundled Lato fonts use the [SIL Open Font License](assets/fonts/Lato-OFL.txt). The build includes the upstream license notices for Dear ImGui and nlohmann/json.
+Siliconoscopy is licensed under the [GNU General Public License v3.0](LICENSE). The bundled IBM Plex Mono typeface uses the [SIL Open Font License](assets/fonts/IBMPlexMono-OFL.txt). The build includes the upstream license notices for Dear ImGui and nlohmann/json.

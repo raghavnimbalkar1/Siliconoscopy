@@ -9,7 +9,7 @@ Usage: scripts/run-host [--test | (--fixtures DIRECTORY | --live) [--report]]
   --fixtures DIRECTORY Read a sample system under tests/fixtures
   --live               Read the running Linux system without elevated privileges
   --report             Save a temporary HTML/JSON pair and exit without a window
-  --test               Run the collector and report tests
+  --test               Run the collector, dashboard and report tests
 
 Requires C++20, CMake 3.20+, Ninja, SDL2 development files and network
 access for the initial download of the pinned ImGui and JSON sources.

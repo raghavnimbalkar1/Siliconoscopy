@@ -62,13 +62,19 @@ void run(const Source& source) {
     Sampler sampler(source);
 
     bool running = true;
+    auto lastInput = Clock::now();
     while (running) {
-        const auto start = Clock::now();
+        // Static tables update once per second. Sleep between redraws, but wake on input.
+        const bool idle = !dashboard.animating() && Clock::now() - lastInput > 500ms;
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        bool pending = idle ? SDL_WaitEventTimeout(&event, 100) : SDL_PollEvent(&event);
+        const auto start = Clock::now();
+        if (pending) lastInput = start;
+        while (pending) {
             ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_QUIT ||
                 (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) return;
+            pending = SDL_PollEvent(&event);
         }
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();

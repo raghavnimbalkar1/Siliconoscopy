@@ -46,12 +46,21 @@ target_compile_options(telemetry PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(telemetry PUBLIC src)
 target_link_libraries(telemetry PUBLIC Threads::Threads PRIVATE json_headers)
 
-add_executable(siliconoscopy src/app/main.cpp src/ui/dashboard.cpp)
+add_library(console_ui STATIC src/ui/console.cpp src/ui/dashboard.cpp)
+target_compile_options(console_ui PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(console_ui PUBLIC imgui_sdl telemetry)
+
+add_executable(siliconoscopy src/app/main.cpp)
 target_compile_options(siliconoscopy PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(siliconoscopy PRIVATE imgui_sdl telemetry)
+target_link_libraries(siliconoscopy PRIVATE console_ui)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_console tests/console.cpp)
+    target_link_libraries(test_console PRIVATE console_ui)
+    add_test(NAME dashboard COMMAND test_console "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/laptop")
+    set_tests_properties(dashboard PROPERTIES TIMEOUT 20)
+
     add_executable(test_sampler tests/sampler.cpp)
     target_link_libraries(test_sampler PRIVATE telemetry)
     add_test(NAME sampler COMMAND test_sampler)
@@ -65,10 +74,11 @@ if(BUILD_TESTING)
 endif()
 
 # Use the same relative assets in the build directory and installed bundle.
-file(COPY assets/fonts DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+set(console_fonts assets/fonts/IBMPlexMono-Medium.ttf assets/fonts/IBMPlexMono-OFL.txt)
+file(COPY ${console_fonts} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/fonts")
 configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" imgui-LICENSE.txt COPYONLY)
 configure_file("${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" json-LICENSE.txt COPYONLY)
 install(TARGETS siliconoscopy RUNTIME DESTINATION bin)
-install(DIRECTORY assets/fonts DESTINATION bin)
+install(FILES ${console_fonts} DESTINATION bin/fonts)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imgui-LICENSE.txt"
               "${CMAKE_CURRENT_BINARY_DIR}/json-LICENSE.txt" DESTINATION bin)
