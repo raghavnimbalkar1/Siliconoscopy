@@ -47,7 +47,9 @@ target_compile_options(telemetry PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(telemetry PUBLIC src)
 target_link_libraries(telemetry PUBLIC Threads::Threads PRIVATE json_headers)
 
-add_library(console_ui STATIC src/ui/console.cpp src/ui/dashboard.cpp)
+add_library(console_ui STATIC
+    src/ui/console.cpp src/ui/dashboard.cpp src/ui/stress.cpp src/ui/hardware.cpp
+)
 target_compile_options(console_ui PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(console_ui PUBLIC imgui_sdl telemetry)
 
@@ -56,7 +58,7 @@ target_compile_options(siliconoscopy PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(siliconoscopy PRIVATE console_ui)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(silicon-helper src/helper/server.cpp src/helper/hardware.cpp src/helper/volume.cpp)
+    add_executable(silicon-helper src/helper/server.cpp src/helper/stress.cpp src/helper/hardware.cpp src/helper/volume.cpp)
     target_compile_features(silicon-helper PRIVATE cxx_std_20)
     target_include_directories(silicon-helper PRIVATE src)
     target_compile_options(silicon-helper PRIVATE -Wall -Wextra -Wpedantic)
@@ -68,6 +70,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_console PRIVATE console_ui)
     add_test(NAME dashboard COMMAND test_console "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/laptop")
     set_tests_properties(dashboard PROPERTIES TIMEOUT 20)
+
+    add_executable(test_verification tests/verification.cpp)
+    target_link_libraries(test_verification PRIVATE console_ui)
+    add_test(NAME verification COMMAND test_verification "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/laptop")
+    set_tests_properties(verification PROPERTIES TIMEOUT 60)
 
     add_executable(test_sampler tests/sampler.cpp)
     target_link_libraries(test_sampler PRIVATE telemetry)

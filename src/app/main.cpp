@@ -58,8 +58,9 @@ void run(const Source& source) {
     session.open();
     std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
     if (!base) throw std::runtime_error(SDL_GetError());
-    Dashboard dashboard(std::filesystem::path(base.get()) / "fonts");
     Sampler sampler(source);
+    Dashboard dashboard(std::filesystem::path(base.get()) / "fonts");
+    dashboard.setWindow(session.window);
 
     bool running = true;
     auto lastInput = Clock::now();
@@ -71,7 +72,7 @@ void run(const Source& source) {
         const auto start = Clock::now();
         if (pending) lastInput = start;
         while (pending) {
-            ImGui_ImplSDL2_ProcessEvent(&event);
+            if (!dashboard.event(event)) ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_QUIT ||
                 (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) return;
             pending = SDL_PollEvent(&event);

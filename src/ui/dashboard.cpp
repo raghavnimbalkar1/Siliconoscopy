@@ -20,7 +20,7 @@ constexpr std::array<std::string_view, 6> titles{
     "Battery information", "CPU and memory tests", "Hardware verification"
 };
 
-enum class Action { none, previous, next, up, down, details, sensor, delay, benchmark, exportReport, quit };
+enum class Action { none, previous, next, up, down, details, sensor, delay, benchmark, exportReport, stopTest, quit };
 
 struct Shortcut {
     const char* key;
@@ -28,16 +28,17 @@ struct Shortcut {
     Action action;
 };
 
-Action footer(const Console& c, bool sample, bool storage, bool reading, bool busy, bool locked) {
+Action footer(const Console& c, bool sample, bool storage, bool reading, bool busy, bool locked,
+              int section, bool stress) {
     const std::array<Shortcut, 7> hints{{
         {"←→", "Menu", Action::next},
-        {"↑↓", "Row", Action::down},
-        {"Enter", "Details", Action::details},
+        {"↑↓", section == 4 ? "Mode" : "Row", Action::down},
+        {"Enter", section == 4 ? (stress ? "Stop" : "Start") : section == 5 ? "Run" : "Details", Action::details},
         {"S", "Sensor", Action::sensor},
         storage || reading ? Shortcut{"B", reading ? "Cancel" : "Read", Action::benchmark}
                            : Shortcut{"D", "Delay", Action::delay},
         {"E", busy ? "Saving" : "Export", Action::exportReport},
-        {"Esc", "Quit", Action::quit}
+        stress ? Shortcut{"X", "Stop test", Action::stopTest} : Shortcut{"Esc", "Quit", Action::quit}
     }};
     const float height = c.line + 12;
     const float y = c.height - height;
@@ -58,7 +59,7 @@ Action footer(const Console& c, bool sample, bool storage, bool reading, bool bu
         const auto keyWidth = c.measure(hint.key);
         const auto span = keyWidth + c.cell + c.measure(hint.label);
         const Rect box{x-3, y+2, span+6, height-3};
-        if (!locked && box.hovered()) {
+        if ((!locked || hint.action == Action::stopTest) && box.hovered()) {
             c.fill(box, color::selected);
             if (box.clicked()) {
                 action = hint.action;
@@ -196,6 +197,9 @@ bool Dashboard::draw(Sampler& sampler) {
     const int font = scale < .8f ? 0 : scale < .95f ? 1 : scale < 1.24f ? 2 : scale < 1.6f ? 3 : 4;
     const Console c(fonts_[font]);
     const auto snapshot = sampler.snapshot();
+    stress_.update(*snapshot);
+    hardware_.update();
+    if (hardware_.capture(c)) return true;
     const auto& data = snapshot->capture;
     const bool ready = data.sampledAt != std::chrono::system_clock::time_point{};
     const bool paused = snapshot->resumeAt > Clock::now();
@@ -208,14 +212,17 @@ bool Dashboard::draw(Sampler& sampler) {
     c.fill({0, 0, c.width, c.height}, color::screen);
     heading(c, *snapshot, ready, paused);
     const bool live = ready && !simulated && helper::enabled();
-    const Action action = footer(c, simulated, live && section_ == 2, readJob_.valid(), exportJob_.valid(), locked);
+    const Action action = footer(c, simulated && section_ < 4, live && section_ == 2, readJob_.valid(),
+                                 exportJob_.valid(), locked, section_, stress_.active());
+    if (action == Action::stopTest || ImGui::IsKeyPressed(ImGuiKey_X, false)) stress_.stop();
     if (key(ImGuiKey_Escape) || action == Action::quit) {
-        if (readJob_.valid()) stopRead_ = true;
+        if (stress_.active()) stress_.stop();
+        else if (readJob_.valid()) stopRead_ = true;
         else if (!exportJob_.valid()) return false;
     }
     const bool readKey = action == Action::benchmark || key(ImGuiKey_B);
     if (readKey && readJob_.valid()) stopRead_ = true;
-    if (simulated && !paused && (key(ImGuiKey_D) || action == Action::delay)) sampler.delayFiveSeconds();
+    if (simulated && section_ < 4 && !paused && (key(ImGuiKey_D) || action == Action::delay)) sampler.delayFiveSeconds();
     if (key(ImGuiKey_LeftArrow) || action == Action::previous) section_ = (section_+5)%6;
     if (key(ImGuiKey_RightArrow) || action == Action::next) section_ = (section_+1)%6;
     if (key(ImGuiKey_Tab)) section_ = (section_ + (ImGui::GetIO().KeyShift ? 5 : 1)) % 6;
@@ -224,99 +231,109 @@ bool Dashboard::draw(Sampler& sampler) {
     if (sensorKey) section_ = 1;
     sectionBar(c, section_, locked);
 
-    static const Metrics empty;
-    const std::array<const Metrics*, 6> pages{
-        &data.overview, &data.sensors, &data.storage, &data.battery, &empty, &empty
-    };
-    const auto& fields = *pages[section_];
-    const int count = static_cast<int>(fields.size());
-    const bool sensors = section_ == 1;
     const float top = c.line*3 + 22;
     const Rect area{c.margin, top, c.width-2*c.margin, c.height-top-2*c.line-12};
-    const float rowTop = area.y + 2*c.line;
     const float context = area.bottom() - 2*c.line - 8;
-    const float available = context - rowTop;
-    const float plot = sensors && count ? std::max(4.5f*c.line, available*0.48f) : 0;
-    const int capacity = std::max(1, static_cast<int>((available - plot - 4)/c.line));
-    auto& focus = focus_[section_];
-
-    // A hardware rescan can reorder rows. Follow the selected source and label.
-    auto match = std::find_if(fields.begin(), fields.end(), [&](const Metric& field) {
-        return focus.source == field.source && focus.label == field.label;
-    });
-    if (match != fields.end()) focus.row = static_cast<int>(match-fields.begin());
-    if (key(ImGuiKey_UpArrow, true) || action == Action::up) --focus.row;
-    if (key(ImGuiKey_DownArrow, true) || action == Action::down) ++focus.row;
-    if (key(ImGuiKey_PageUp, true)) focus.row -= capacity;
-    if (key(ImGuiKey_PageDown, true)) focus.row += capacity;
-    if (key(ImGuiKey_Home)) focus.row = 0;
-    if (key(ImGuiKey_End)) focus.row = count-1;
-    if (cycle && count) focus.row = (focus.row+1)%count;
-    const float wheel = ImGui::GetIO().MouseWheel;
-    if (!locked && area.hovered() && wheel != 0) focus.row += wheel > 0 ? -1 : 1;
-    focus.row = std::clamp(focus.row, 0, std::max(0, count-1));
-
-    const auto rowBox = [&](int row) {
-        return Rect{area.x+2, rowTop+row*c.line, area.w-4, c.line};
-    };
-    // Scroll only when the cursor leaves the visible rows. Keep the last page full.
-    focus.first = std::clamp(focus.first, std::max(0, focus.row + 1 - capacity),
-                             std::min(focus.row, std::max(0, count - capacity)));
-    const int first = focus.first;
-    const int shown = std::min(capacity, count - first);
-    bool details = key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter) || action == Action::details;
-    for (int i = 0; !locked && i < shown; ++i) {
-        if (rowBox(i).clicked()) {
-            details = focus.row == first + i;
-            focus.row = first + i;
-        }
-    }
-    const std::string position = !count ? "" : std::to_string(focus.row+1) + " / " + std::to_string(count);
-    frame(c, area, titles[section_], position);
-
-    if (fields.empty()) {
-        focus = {};
-        std::string_view message = "No sensor readings available";
-        if (!ready) message = "Scanning hardware...";
-        else if (section_ == 4) message = "CPU and memory stress tests are unavailable in this build.";
-        else if (section_ == 5) message = "Display, keyboard and audio tests are unavailable in this build.";
-        c.print(area.x+3*c.cell, area.y+c.line, message, color::secondary, area.w-6*c.cell);
+    bool paged = false;
+    if (section_ >= 4) {
+        frame(c, area, titles[section_], {});
+        Rect content{area.x, area.y, area.w, context-area.y};
+        const int move = (key(ImGuiKey_DownArrow) || action == Action::down) -
+                         (key(ImGuiKey_UpArrow) || action == Action::up);
+        const TestInput input{locked, move, key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter) ||
+                                            action == Action::details};
+        if (section_ == 4) stress_.draw(c, content, *snapshot, live, input);
+        else hardware_.draw(c, content, input, stress_.active() || readJob_.valid() || exportJob_.valid());
+        c.print(area.x+2*c.cell, context+4, section_ == 4 ? (live ? "X stops a run from any tab. Limits depend on the sensors." : "Workloads run only in the live image.")
+                                                          : "Observations are saved separately from activity.",
+                color::secondary);
     } else {
-        const auto& field = fields[focus.row];
-        if (live && section_ == 2 && readKey && !readJob_.valid() && !exportJob_.valid()) {
-            stopRead_ = false;
-            readJob_ = std::async(std::launch::async, [this, id = field.deviceId] {
-                return helper::readSpeed(id, stopRead_);
-            });
-        }
-        focus.source = field.source;
-        focus.label = field.label;
-        const auto header = rowBox(0);
-        const float y = rowTop - c.line-4;
-        c.print(header.x+3*c.cell, y, sensors ? "CHANNEL" : "PARAMETER", color::cyan);
-        c.print(header.x+header.w*0.36f, y, sensors ? "CURRENT" : "VALUE", color::cyan);
-        if (sensors) c.right(header.x+header.w*0.77f, y, "MIN", color::cyan);
-        c.right(header.right()-2*c.cell, y, sensors ? "MAX" : "INTERFACE", color::cyan);
-        c.rule(area.x, rowTop-3, area.w, color::border);
-        for (int i = 0; i < shown; ++i) {
-            const auto& metric = fields[first+i];
-            drawRow(c, rowBox(i), metric, first+i == focus.row,
-                    sensors ? &snapshot->history.at(metric.source) : nullptr, locked);
-        }
-        if (sensors) {
-            c.plot({area.x+2, context-plot, area.w-4, plot}, field, snapshot->history.at(field.source));
-        }
-        c.print(area.x+2*c.cell, context+4, "Source", color::cyan);
-        c.print(area.x+12*c.cell, context+4, field.source, color::text, area.w-14*c.cell);
-        if (details) {
-            const bool longLabel = c.measure(field.label) > std::min(c.width-10*c.cell, 68*c.cell);
-            const auto prefix = longLabel ? field.label + "\n" : "";
-            dialog_ = Dialog{longLabel ? "Reading details" : field.label,
-                             prefix + display(field) + "\n\n" + field.source + "\n" +
-                             report::utc(data.sampledAt), {}, field.warning};
-        }
-    }
+        const std::array<const Metrics*, 4> pages{&data.overview, &data.sensors, &data.storage, &data.battery};
+        const auto& fields = *pages[section_];
+        const int count = static_cast<int>(fields.size());
+        const bool sensors = section_ == 1;
+        const float rowTop = area.y + 2*c.line;
+        const float available = context - rowTop;
+        const float plot = sensors && count ? std::max(4.5f*c.line, available*0.48f) : 0;
+        const int capacity = std::max(1, static_cast<int>((available - plot - 4)/c.line));
+        auto& focus = focus_[section_];
 
+        // A hardware rescan can reorder rows. Follow the selected source and label.
+        auto match = std::find_if(fields.begin(), fields.end(), [&](const Metric& field) {
+            return focus.source == field.source && focus.label == field.label;
+        });
+        if (match != fields.end()) focus.row = static_cast<int>(match-fields.begin());
+        if (key(ImGuiKey_UpArrow, true) || action == Action::up) --focus.row;
+        if (key(ImGuiKey_DownArrow, true) || action == Action::down) ++focus.row;
+        if (key(ImGuiKey_PageUp, true)) focus.row -= capacity;
+        if (key(ImGuiKey_PageDown, true)) focus.row += capacity;
+        if (key(ImGuiKey_Home)) focus.row = 0;
+        if (key(ImGuiKey_End)) focus.row = count-1;
+        if (cycle && count) focus.row = (focus.row+1)%count;
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (!locked && area.hovered() && wheel != 0) focus.row += wheel > 0 ? -1 : 1;
+        focus.row = std::clamp(focus.row, 0, std::max(0, count-1));
+
+        const auto rowBox = [&](int row) {
+            return Rect{area.x+2, rowTop+row*c.line, area.w-4, c.line};
+        };
+        // Scroll only when the cursor leaves the visible rows. Keep the last page full.
+        focus.first = std::clamp(focus.first, std::max(0, focus.row + 1 - capacity),
+                                 std::min(focus.row, std::max(0, count - capacity)));
+        const int first = focus.first;
+        const int shown = std::min(capacity, count - first);
+        bool details = key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter) || action == Action::details;
+        for (int i = 0; !locked && i < shown; ++i) {
+            if (rowBox(i).clicked()) {
+                details = focus.row == first + i;
+                focus.row = first + i;
+            }
+        }
+        const std::string position = !count ? "" : std::to_string(focus.row+1) + " / " + std::to_string(count);
+        frame(c, area, titles[section_], position);
+
+        if (fields.empty()) {
+            focus = {};
+            std::string_view message = "No sensor readings available";
+            if (!ready) message = "Scanning hardware...";
+            c.print(area.x+3*c.cell, area.y+c.line, message, color::secondary, area.w-6*c.cell);
+        } else {
+            const auto& field = fields[focus.row];
+            if (live && section_ == 2 && readKey && !readJob_.valid() && !exportJob_.valid()) {
+                stopRead_ = false;
+                readJob_ = std::async(std::launch::async, [this, id = field.deviceId] {
+                    return helper::readSpeed(id, stopRead_);
+                });
+            }
+            focus.source = field.source;
+            focus.label = field.label;
+            const auto header = rowBox(0);
+            const float y = rowTop - c.line-4;
+            c.print(header.x+3*c.cell, y, sensors ? "CHANNEL" : "PARAMETER", color::cyan);
+            c.print(header.x+header.w*0.36f, y, sensors ? "CURRENT" : "VALUE", color::cyan);
+            if (sensors) c.right(header.x+header.w*0.77f, y, "MIN", color::cyan);
+            c.right(header.right()-2*c.cell, y, sensors ? "MAX" : "INTERFACE", color::cyan);
+            c.rule(area.x, rowTop-3, area.w, color::border);
+            for (int i = 0; i < shown; ++i) {
+                const auto& metric = fields[first+i];
+                drawRow(c, rowBox(i), metric, first+i == focus.row,
+                        sensors ? &snapshot->history.at(metric.source) : nullptr, locked);
+            }
+            if (sensors) {
+                c.plot({area.x+2, context-plot, area.w-4, plot}, field, snapshot->history.at(field.source));
+            }
+            c.print(area.x+2*c.cell, context+4, "Source", color::cyan);
+            c.print(area.x+12*c.cell, context+4, field.source, color::text, area.w-14*c.cell);
+            if (details) {
+                const bool longLabel = c.measure(field.label) > std::min(c.width-10*c.cell, 68*c.cell);
+                const auto prefix = longLabel ? field.label + "\n" : "";
+                dialog_ = Dialog{longLabel ? "Reading details" : field.label,
+                                 prefix + display(field) + "\n\n" + field.source + "\n" +
+                                 report::utc(data.sampledAt), {}, field.warning};
+            }
+        }
+        paged = count > capacity;
+    }
     c.rule(area.x, context, area.w, color::border);
     const float last = context + c.line + 4;
     c.print(area.x+2*c.cell, last, "Kernel", color::cyan);
@@ -327,7 +344,7 @@ bool Dashboard::draw(Sampler& sampler) {
         const bool safe = !exportJob_.valid() && std::filesystem::exists("/run/silicon-safe", error);
         c.right(area.right()-2*c.cell, last, safe ? "Safe to remove boot media" : "Keep USB connected",
                 safe ? color::good : color::amber);
-    } else if (count > capacity) {
+    } else if (paged) {
         c.right(area.right()-2*c.cell, last, "PgUp/PgDn  Change page", color::secondary);
     } else if (ready) {
         c.right(area.right()-2*c.cell, last, paused ? "Sample held" : "Refresh  1 s", color::secondary);
@@ -346,8 +363,8 @@ bool Dashboard::draw(Sampler& sampler) {
 void Dashboard::exportReport(const std::shared_ptr<const Telemetry>& snapshot, bool requested) {
     try {
         if (requested && !exportJob_.valid()) {
-            exportJob_ = std::async(std::launch::async, [snapshot] {
-                Export result{report::save(snapshot->capture), {}, report::utc(snapshot->capture.sampledAt)};
+            exportJob_ = std::async(std::launch::async, [snapshot, stress = stress_.report(), checks = hardware_.report()] {
+                Export result{report::save(snapshot->capture, stress, checks), {}, report::utc(snapshot->capture.sampledAt)};
                 if (!snapshot->capture.simulated && helper::enabled())
                     result.usb = helper::copyReport(result.folder);
                 return result;

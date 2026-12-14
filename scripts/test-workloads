@@ -1,0 +1,21 @@
+#!/bin/sh
+# Exercise the real supervisor only on the private x86_64 development guest.
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+    ""|--extended) ;;
+    *) echo "Usage: scripts/test-workloads [--extended]" >&2; exit 2 ;;
+esac
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - src/helper src/jobs tests/stress_supervisor.cpp |
+    scripts/guest "option='${1:-}'"'
+        set -eu
+        cd /var/tmp/silicon-build
+        test -f root/boot/vmlinuz-lts
+        apk add --no-progress stress-ng=0.22.02-r0
+        test -e /sys/fs/cgroup/cgroup.controllers || mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup
+        mkdir -p supervisor
+        cd supervisor
+        tar -xf -
+        g++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc tests/stress_supervisor.cpp src/helper/stress.cpp -o check
+        ./check "$option"
+    '

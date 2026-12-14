@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ui/console.hpp"
+#include "ui/hardware.hpp"
+#include "ui/stress.hpp"
 #include <array>
 #include <atomic>
 #include <future>
@@ -11,7 +13,11 @@ class Dashboard {
 public:
     explicit Dashboard(const std::filesystem::path& fonts);
     bool draw(Sampler& sampler);
-    bool animating() const { return section_ == 1 || exportJob_.valid() || readJob_.valid(); }
+    void setWindow(SDL_Window* window) { hardware_.setWindow(window); }
+    bool event(const SDL_Event& event) { return hardware_.event(event); }
+    bool animating() const {
+        return section_ == 1 || exportJob_.valid() || readJob_.valid() || stress_.active() || hardware_.busy();
+    }
     std::string_view selectedSource() const { return focus_[section_].source; }
 
 private:
@@ -43,6 +49,8 @@ private:
         std::string sampledAt;
     };
     std::future<Export> exportJob_;
+    ui::Hardware hardware_;
+    ui::Stress stress_;
 };
 
 } // namespace siliconoscopy

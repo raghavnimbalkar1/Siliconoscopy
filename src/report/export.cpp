@@ -68,7 +68,8 @@ void write(const fs::path& path, const std::string& text) {
     file.close();
 }
 
-void render(const Capture& capture, const fs::path& directory, const std::string& id) {
+void render(const Capture& capture, const fs::path& directory, const std::string& id,
+            const Metrics& stress, const Metrics& checks) {
     const auto time = utc(capture.sampledAt);
     const std::string mode = capture.simulated ? "Simulated data" : "Live Linux";
     const auto kernel = capture.kernel.empty() ? "Unavailable" : capture.kernel;
@@ -110,6 +111,8 @@ th{width:26%}td:last-child{color:#4c6165;font:13px monospace}
     section("sensors", "Temperatures and fans", capture.sensors);
     section("storage", "Storage health", capture.storage);
     section("battery", "Power supplies", capture.battery);
+    if (!stress.empty()) section("stress", "CPU and memory stress", stress);
+    if (!checks.empty()) section("verification", "Interactive verification", checks);
     html << "</body></html>\n";
     write(directory / "report.json", document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
     write(directory / "report.html", html.str());
@@ -125,7 +128,7 @@ std::string utc(std::chrono::system_clock::time_point time) {
     return out.str();
 }
 
-fs::path save(const Capture& capture) {
+fs::path save(const Capture& capture, const Metrics& stress, const Metrics& checks) {
     const auto base = temporaryVolume() / "siliconoscopy";
     privateDirectory(base);
     const auto reports = base / "reports";
@@ -135,7 +138,7 @@ fs::path save(const Capture& capture) {
     const fs::path staging(pattern);
     const auto destination = reports / staging.filename().string().substr(1);
     try {
-        render(capture, staging, destination.filename().string());
+        render(capture, staging, destination.filename().string(), stress, checks);
         fs::rename(staging, destination);
     } catch (...) {
         std::error_code ignored;

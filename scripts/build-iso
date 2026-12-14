@@ -3,9 +3,9 @@
 # Only the selected source directories cross the Mac/VM boundary.
 set -eu
 cd "$(dirname "$0")/.."
-mkdir -p out/day4
-output=out/day4/siliconoscopy-x86_64.iso
-stage=$(mktemp -d out/day4/build.XXXXXX)
+mkdir -p out/day5
+output=out/day5/siliconoscopy-x86_64.iso
+stage=$(mktemp -d out/day5/build.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 COPYFILE_DISABLE=1 tar --no-xattrs -cf "$stage/inputs.tar" \
     CMakeLists.txt assets/fonts src tests os-build
@@ -37,5 +37,5 @@ for entry in boot/linux boot/initrd live/root.squashfs boot/syslinux/isolinux.bi
     grep -Fxq "$entry" "$stage/files"
 done
 mv "$stage/image.iso" "$output"
-mv "$stage/installed.txt" out/day4/installed.txt
+mv "$stage/installed.txt" out/day5/installed.txt
 shasum -a 256 "$output" | tee "$output.sha256"

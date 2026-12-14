@@ -84,7 +84,7 @@ enable() {
         ln -s "/etc/init.d/$service" "/newroot/etc/runlevels/$level/$service"
     done
 }
-enable sysinit devfs procfs sysfs udev udev-trigger udev-settle
+enable sysinit devfs procfs sysfs cgroups udev udev-trigger udev-settle
 enable boot hostname disk-policy
 enable default seatd silicon-helper kiosk
 enable shutdown killprocs

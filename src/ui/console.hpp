@@ -29,6 +29,14 @@ struct Rect {
     bool clicked() const;
 };
 
+// Keyboard and clickable footer shortcuts drive the same test controls.
+struct TestInput {
+    bool locked;
+    int move;
+    bool activate;
+    bool pressed(ImGuiKey key) const { return !locked && ImGui::IsKeyPressed(key, false); }
+};
+
 // All console dimensions derive from the same fixed-width character cell.
 struct Console {
     explicit Console(ImFont* face);
@@ -44,7 +52,8 @@ struct Console {
     void print(float x, float y, std::string_view value, ImU32 color, float limit = 0) const;
     void center(Rect area, std::string_view value, ImU32 color) const;
     void right(float x, float y, std::string_view value, ImU32 color) const;
-    void plot(Rect area, const Metric& sensor, const std::deque<Reading>& samples) const;
+    void plot(Rect area, const Metric& sensor, const std::deque<Reading>& samples,
+              Clock::time_point start = {}, Clock::time_point end = {}) const;
 };
 
 struct Range {

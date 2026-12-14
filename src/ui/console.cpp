@@ -74,7 +74,8 @@ Range range(const std::deque<Reading>& samples, Clock::time_point now) {
     return result;
 }
 
-void Console::plot(Rect area, const Metric& sensor, const std::deque<Reading>& samples) const {
+void Console::plot(Rect area, const Metric& sensor, const std::deque<Reading>& samples,
+                   Clock::time_point start, Clock::time_point end) const {
     if (area.h < line * 4) return;
     const auto now = Clock::now();
     const auto bounds = range(samples, now);
@@ -102,6 +103,11 @@ void Console::plot(Rect area, const Metric& sensor, const std::deque<Reading>& s
         Metric tick;
         tick.value = high - i * (high-low) / 2;
         right(grid.x - cell, y-line/2, tick.display(), color::secondary);
+    }
+    for (auto marker : {start, end}) {
+        const float age = std::chrono::duration<float>(now-marker).count();
+        if (marker != Clock::time_point{} && age >= 0 && age <= 60)
+            fill({grid.right()-grid.w*age/60, grid.y, 1, grid.h}, marker == start ? color::good : color::amber);
     }
     const bool smooth = draw->Flags & ImDrawListFlags_AntiAliasedLines;
     draw->Flags &= ~ImDrawListFlags_AntiAliasedLines;

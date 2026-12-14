@@ -63,15 +63,32 @@ Press **3** to inspect the recorded SMART failure. The drive’s temperature and
 | **[Sensors](assets/screenshots/sensors.png)** | Current, minimum and maximum temperatures and fan speeds over the last 60 seconds, with gaps in the graph for missing readings |
 | **Storage** | Drive models, capacity, read-only status, sequential read speed and available SMART health, wear, temperature and hours |
 | **Battery** | Per-pack health, capacity, charge or discharge status, voltage, power and cycle count |
+| **Stress** | CPU, RAM or combined workloads, live temperature history, peak readings and emergency stop |
+| **Hardware** | Solid-color display fields, a keyboard matrix with simultaneous key counts and left, right and stereo speaker checks |
 
-The live image uses a [local service](src/helper) for SMART, memory-slot queries and disk reads. The dashboard runs as an ordinary user. Which fields appear depends on the device and firmware. Sample mode uses recordings, and the standalone Linux preview leaves privileged queries disabled.
+The live image uses a [local service](src/helper) for SMART, memory-slot queries, disk reads and isolated workloads. The dashboard runs as an ordinary user. Which fields appear depends on the device and firmware. Sample mode uses recordings, and the standalone Linux preview leaves privileged queries disabled. Stress tests require the live image.
 
 ### Keyboard controls
 
 - Use **1–6** or **← / →** to change sections. Press **↑ / ↓** to select a reading. Its source appears below the table.
 - Press **Enter** for the full value, source and UTC timestamp. **Esc** closes the dialog or exits from the main screen.
-- Press **S** to open Sensors, then press it again to cycle through channels. In sample mode, **D** pauses sampling for five seconds while you keep navigating.
+- Press **S** to open Sensors, then press it again to cycle through channels. On sample tabs 1–4, **D** pauses sampling for five seconds while you keep navigating.
 - In the live image, press **3**, select a protected data disk and press **B** to start a sequential read. Press **B** again to cancel. The result distinguishes direct reads from buffered reads that may use cached data.
+
+### Run a stress test
+
+On **5**, press **M** to select CPU, RAM or both. Press **D** to select 1, 5 or 15 minutes. **Enter** starts the test. **X stops the workload from any tab**, including while a storage read is pending.
+
+The [supervisor](src/helper/stress.cpp) runs `stress-ng` under an unprivileged account with CPU, memory and process limits. Memory tests allocate up to a quarter of available RAM, reserving space for the OS and worker overhead. Temperature graphs and automatic stops depend on hardware-reported sensors and critical thresholds. Stop the run if the system shows signs of overheating.
+
+### Check the display, keyboard and speakers
+
+On **6**, use **↑ / ↓** and **Enter** or select a test directly.
+
+- **P** displays red, green, blue, white, black and gray. A key or click advances to the next color. Inspect each field for faulty pixels.
+- **K** highlights held keys and records the highest simultaneous key count. **Esc** returns from either full-screen check.
+- **O** cycles through audio outputs. Set a comfortable listening volume, then use **L** for left, **R** for right and **T** for both speakers.
+- **Y** marks the selected check as passed, **N** as failed and **U** clears the observation. The report records playback and what you heard separately.
 
 You can also click a section or a row. Click the selected row again to see its details. In the live ISO, exiting the dashboard powers down the guest and clears its temporary reports.
 
@@ -87,7 +104,7 @@ Press **E** or click **Export** to save both files. Press **C** in the confirmat
 ./scripts/run-host --fixtures tests/fixtures/laptop --report
 ```
 
-The command prints the output directory. Each capture produces a self-contained `report.html` for reading offline and a `report.json` for analysis. Both files share a capture ID and UTC timestamp. The report identifies simulated data and explains missing values.
+The command prints the output directory. Each capture produces a self-contained `report.html` for reading offline and a `report.json` for analysis. Both files share a capture ID and UTC timestamp. Dashboard exports include the latest stress run and hardware observations. The keyboard report contains counts only. The report identifies simulated data and explains missing values.
 
 The live image saves a complete pair in RAM first. When booted from USB, it also tries to save the pair on the original stick’s 64 MiB `SC_REPORTS` partition. Wait for **Safe to remove boot media** before disconnecting it. If export to USB fails, the dialog gives the reason and the RAM path. Reconnecting a stick starts a new connection and leaves USB export disabled for that session.
 
@@ -98,7 +115,7 @@ The live image saves a complete pair in RAM first. When booted from USB, it also
 - [x] Linux dashboard, simulated machines, sensor history and offline reports
 - [x] Boot Alpine Linux from RAM and verify write protection on a disposable virtual NVMe disk
 - [x] Add live SMART and memory-slot queries, read-only storage benchmarks and USB report export
-- [ ] Add CPU and memory stress tests with emergency stop, plus display, keyboard and stereo checks
+- [x] Add CPU and memory stress tests with emergency stop, plus display, keyboard and stereo checks
 - [ ] Validate BIOS and UEFI boot in QEMU and on physical Intel and AMD PCs
 
 ## Development
@@ -109,17 +126,21 @@ The [sampler](src/app/sampler.cpp) runs the [hardware collectors](src/collectors
 ./scripts/run-host --test
 ```
 
-The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery, battery calculations, SMART failures, and consistency between the HTML and JSON reports. Run `./scripts/run-host --help` for all launch options.
+The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery, battery calculations, SMART failures, test deadlines, keyboard focus loss, six 800 × 600 color fields, stereo channel isolation and consistency between the HTML and JSON reports. Run `./scripts/run-host --help` for all launch options.
 
 ### Build and test the live image
 
 Use a dedicated Alpine 3.25 x86_64 build VM with the main and community repositories enabled. The [VM launcher](scripts/dev-vm) uses a private disk at `.vm/dev.qcow2`. The [SSH wrapper](scripts/guest) expects root SSH access using the local `.vm/id_ed25519` key for image assembly. Create a regular `dev` user in the guest for compilation. Keep the key and disk private. The build needs network access for dependencies and the Alpine mkimage script.
 
 1. Start `./scripts/dev-vm -display none` and wait for the guest login prompt.
-2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day4/siliconoscopy-x86_64.iso` with a SHA-256 file.
+2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day5/siliconoscopy-x86_64.iso` with a SHA-256 file.
 3. Shut down the builder with `./scripts/guest poweroff`. Once it exits, run `./scripts/test-iso` on the host. This requires Python 3 and QEMU with x86_64 EDK II firmware. Set `QEMU_DATA` to QEMU’s firmware directory if needed.
 
 The [offline test](scripts/test-iso) attaches a fresh virtual NVMe disk, checks write denial and compares QEMU counters and disk hashes. By default it boots from a virtual CD, ejects it, cancels a throttled read and retries the benchmark before export. Add `--usb normal` to boot from a disposable USB copy, read both reports back and test removal and replacement. Use `--usb full` or `--usb unplug` to test a full partition or removal during a save. Add `--bios` to select legacy BIOS. The default is UEFI.
+
+Use `./scripts/test-iso --exercise` for the keyboard-only QEMU session with emulated sound and USB report readback. It checks that Stop works while the NVMe read is still in progress. The speaker observations in this test are scripted. Physical speaker validation requires a listener.
+
+With the development VM running, `./scripts/test-workloads` checks startup cancellation, disconnects, restart and the one-minute combined workload. Add `--extended` for a five-minute CPU run and a fifteen-minute RAM run. These commands use the private Alpine build guest.
 
 ## License
 

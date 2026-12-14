@@ -1,5 +1,5 @@
 #!/sbin/openrc-run
-description="Guarded hardware queries and boot USB report export"
+description="Hardware queries, isolated workloads and boot USB report export"
 command=/usr/local/sbin/silicon-helper
 command_background=yes
 pidfile=/run/silicon-helper.pid

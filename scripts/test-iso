@@ -13,9 +13,10 @@ import subprocess
 import tempfile
 import time
 
+import verification
 from report_volume import ReportVolume, boot_hash
 
-OUT = Path(__file__).resolve().parents[1] / "out/day4"
+OUT = Path(__file__).resolve().parents[1] / "out/day5"
 
 
 def digest(path):
@@ -58,17 +59,27 @@ def firmware():
     return Path(shutil.which("qemu-system-x86_64")).resolve().parents[1] / "share/qemu"
 
 
-def launch(tmp, iso, mode, serial, usb):
+def launch(tmp, iso, mode, serial, usb, exercise):
     # A slow fixture leaves time to cancel an in-flight read in the optical tests.
     rate = "" if usb else ",throttling.bps-read=4194304"
+    if exercise:
+        rate = ",throttling.bps-read=2097152"
     args = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg", "-cpu", "max",
             "-smp", "2", "-m", "2048", "-display", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
-            "-vga", "virtio", "-device", "qemu-xhci", "-device", "usb-tablet",
+            "-device", "qemu-xhci", "-device", "usb-tablet",
             "-smbios", "type=1,manufacturer=QEMU,product=Siliconoscopy-QA",
             "-drive", "id=internal,file=fixture.img,if=none,format=raw" + rate,
             "-device", "nvme,drive=internal,serial=SILICONOSCOPY-QA",
             "-serial", "file:" + str(serial),
             "-qmp", "unix:control.sock,server=on,wait=off"]
+    if exercise:
+        # Drain the emulated HDA output frequently during software rendering.
+        # Keep the native 48 kHz sample rate and verify every frame after shutdown.
+        args += ["-vga", "none", "-device", "virtio-vga,xres=800,yres=600",
+                 "-audiodev", "wav,id=qa,path=tones.wav,timer-period=2000,out.frequency=48000,out.channels=2,out.format=s16",
+                 "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=qa,mixer=off"]
+    else:
+        args += ["-vga", "virtio"]
     if usb:
         throttle = ",throttling.iops-write=2" if usb == "unplug" else ""
         args += ["-drive", "id=live,file=boot.img,if=none,format=raw" + throttle,
@@ -83,7 +94,7 @@ def launch(tmp, iso, mode, serial, usb):
     return subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL)
 
 
-def verify(vm, tmp, mode, serial, result, usb):
+def verify(vm, tmp, mode, serial, result, usb, exercise):
     stem = serial.stem
     def log():
         return serial.read_text(errors="replace")
@@ -151,8 +162,10 @@ def verify(vm, tmp, mode, serial, result, usb):
             result["usb_removed"] = True
 
         wait_for("boot medium safe to remove", 5)
-        wait_for("query /usr/sbin/dmidecode", 25)
-        wait_for("query /usr/sbin/smartctl", 25)
+        # Two processes write to the serial console during startup. The
+        # dashboard's video banner can split the prefix from a tool path.
+        wait_for("/usr/sbin/dmidecode", 25)
+        wait_for("/usr/sbin/smartctl", 25)
         time.sleep(3)
         screenshot("system")
         if usb:
@@ -163,6 +176,8 @@ def verify(vm, tmp, mode, serial, result, usb):
             if any("inserted" in dev for dev in qmp("query-block") if dev["device"] == "live"):
                 raise RuntimeError("Boot disc is still inserted")
             result["disc_ejected"] = True
+        if exercise:
+            verification.start_workload(key, wait_for, screenshot)
         key("3")
         screenshot("storage")
         if not usb:
@@ -172,13 +187,18 @@ def verify(vm, tmp, mode, serial, result, usb):
             result["read_cancelled"] = True
             screenshot("cancelled")
             key("ret")
-        key("b")
+        if exercise:
+            verification.stop_during_read(qmp, key, wait_for, log, result)
+        else:
+            key("b")
         wait_for("sequential read ", 25, 1 if usb else 2)
         expected_bytes = (tmp / "fixture.img").stat().st_size
         wait_for(f"{expected_bytes} bytes in ", 5)
         time.sleep(2)
         screenshot("speed")
         key("ret")
+        if exercise:
+            verification.interactive(tmp, qmp, key, wait_for, screenshot, result)
         qmp("send-key", keys=[{"type": "qcode", "data": "e"}])
         if usb == "unplug":
             limit = time.monotonic() + 25
@@ -247,12 +267,20 @@ def main():
     parser.add_argument("--bios", action="store_true", help="use legacy BIOS instead of UEFI")
     parser.add_argument("--usb", choices=["normal", "full", "unplug"],
                         help="boot disposable USB mass storage and exercise report handling")
+    parser.add_argument("--exercise", action="store_true",
+                        help="test stress cancellation, 800x600 keyboard controls, display, audio and USB reports")
     args = parser.parse_args()
+    if args.exercise:
+        if args.usb and args.usb != "normal":
+            parser.error("--exercise requires normal USB media")
+        args.usb = "normal"
     mode = "bios" if args.bios else "uefi"
     iso = OUT / "siliconoscopy-x86_64.iso"
     if not iso.is_file():
         parser.error("Build the ISO first with scripts/build-iso")
     stem = mode + ("-usb-" + args.usb if args.usb else "")
+    if args.exercise:
+        stem = mode + "-exercise"
     serial = OUT / (stem + ".log")
     serial.write_bytes(b"")
     with tempfile.TemporaryDirectory(prefix="sctest-", dir="/tmp") as folder:
@@ -269,15 +297,19 @@ def main():
                     ReportVolume(disk_file).fill(disk_file)
             if args.usb == "normal":
                 shutil.copyfile(iso, tmp / "clone.img")
-        vm = launch(tmp, iso, mode, serial, args.usb)
+        vm = launch(tmp, iso, mode, serial, args.usb, args.exercise)
         try:
-            verify(vm, tmp, mode, serial, result, args.usb)
+            verify(vm, tmp, mode, serial, result, args.usb, args.exercise)
+            if args.exercise:
+                result["alsa_underruns"] = serial.read_text(errors="replace").count("underrun occurred")
+                result["audio_frames"] = verification.verify_recording(tmp / "tones.wav")
             if args.usb:
                 result["boot_after"] = boot_hash(stick)
                 if result["boot_before"] != result["boot_after"]:
                     raise RuntimeError("USB boot or EFI partition changed")
                 with stick.open("rb") as disk_file:
-                    result["report"] = ReportVolume(disk_file).verify(args.usb == "normal")
+                    result["report"] = ReportVolume(disk_file).verify(
+                        args.usb == "normal", verification.verify_report if args.exercise else None)
                 if args.usb == "normal":
                     pair = result["report"]
                     if [pair["capture"], str(pair["html"]), str(pair["json"])] != list(result["ram_pairs"][0]):
@@ -290,6 +322,8 @@ def main():
             if vm.poll() is None:
                 vm.terminate()
                 vm.wait(timeout=15)
+            if args.exercise and (tmp / "tones.wav").exists():
+                shutil.copyfile(tmp / "tones.wav", OUT / (stem + ".wav"))
             result["after"] = digest(disk)
             result["passed"] &= result["before"] == result["after"]
             (OUT / (stem + ".json")).write_text(json.dumps(result, indent=2) + "\n")

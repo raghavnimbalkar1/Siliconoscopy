@@ -28,7 +28,8 @@ bool enabled() {
 }
 
 namespace {
-std::string exchangeRequest(const std::string& request, const std::atomic_bool* stop = nullptr) {
+std::string exchangeRequest(const std::string& request, const std::atomic_bool* stop = nullptr,
+                            std::atomic_bool* started = nullptr) {
 #ifdef __linux__
     if (!enabled()) return "ERR Live system required";
     struct Connection {
@@ -47,9 +48,16 @@ std::string exchangeRequest(const std::string& request, const std::atomic_bool* 
         offset += n;
     }
     std::string response;
-    const auto deadline = Clock::now() + 30s;
+    auto deadline = Clock::now() + 30s;
+    bool stopping = false;
     while (Clock::now() < deadline && response.size() <= limit) {
-        if (stop && stop->load()) return "ERR Read cancelled";
+        if (stop && stop->load() && !stopping) {
+            if (!started) return "ERR Read cancelled";
+            // The same private connection carries Stop, independent of any pending drive request.
+            shutdown(peer.fd, SHUT_WR);
+            stopping = true;
+            deadline = Clock::now() + 10s;
+        }
         pollfd socket{peer.fd, POLLIN, 0};
         int ready = poll(&socket, 1, 100);
         if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
@@ -59,11 +67,17 @@ std::string exchangeRequest(const std::string& request, const std::atomic_bool* 
         if (bytes == 0 && !response.empty()) return response;
         if (bytes <= 0) break;
         response.append(buffer, bytes);
+        if (started && !started->load() && response.starts_with("RUN\n")) {
+            response.erase(0, 4);
+            *started = true;
+            if (!stopping) deadline = Clock::now() + 930s;
+        }
     }
     return "ERR No complete reply from service";
 #else
     (void)request;
     (void)stop;
+    (void)started;
     return "ERR Linux required";
 #endif
 }
@@ -100,6 +114,10 @@ std::string cached(const std::string& command) {
 std::string readSpeed(const std::string& id, const std::atomic_bool& stop) {
     if (!validId(id)) return "ERR Select a protected data disk";
     return exchangeRequest("READ " + id + "\n", &stop);
+}
+
+std::string workload(const std::string& command, const std::atomic_bool& stop, std::atomic_bool& started) {
+    return exchangeRequest(command+"\n", &stop, &started);
 }
 
 std::string copyReport(const std::filesystem::path& directory) {

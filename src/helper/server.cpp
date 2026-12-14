@@ -1,3 +1,4 @@
+#include "jobs/stress.hpp"
 #include "helper/linux.hpp"
 
 #include <cerrno>
@@ -31,6 +32,7 @@ std::string dispatch(int client, const Boot& boot) {
         if (c == '\n') break;
         command += c;
     }
+    if (command.starts_with("STRESS ")) return jobs::supervise(client, command);
     if (!command.starts_with("SAVE ")) return hardware(client, command, boot);
     std::istringstream fields(command.substr(5));
     std::string name, extra;

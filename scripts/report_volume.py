@@ -100,7 +100,7 @@ class ReportVolume:
         disk.seek(self.start)
         disk.write(self.data)
 
-    def verify(self, expected):
+    def verify(self, expected, inspect=None):
         captures = [(name, first) for name, first, _ in self.entries(self.root) if name.startswith("capture-")]
         if len(captures) != int(expected):
             raise RuntimeError("Unexpected published captures: " + str(captures))
@@ -116,5 +116,6 @@ class ReportVolume:
             storage = {m["label"]: m["display"] for m in report["storage"]}
             if "MiB/s" not in storage["nvme0n1 / Read speed"] or "nvme0n1 / SMART" not in storage:
                 raise RuntimeError("Storage results missing")
-            return {"capture": name, "sample": report["sampled_at"], "storage": storage,
+            checks = inspect(report, html) if inspect else {}
+            return {**checks, "capture": name, "sample": report["sampled_at"], "storage": storage,
                     "html": len(files["report.html"]), "json": len(files["report.json"])}
