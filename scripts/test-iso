@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Boot the built disc offline. The only writable disk is created here."""
+"""Boot offline with disposable NVMe and optional USB images."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -12,7 +13,9 @@ import subprocess
 import tempfile
 import time
 
-OUT = Path(__file__).resolve().parents[1] / "out/day3"
+from report_volume import ReportVolume, boot_hash
+
+OUT = Path(__file__).resolve().parents[1] / "out/day4"
 
 
 def digest(path):
@@ -55,16 +58,23 @@ def firmware():
     return Path(shutil.which("qemu-system-x86_64")).resolve().parents[1] / "share/qemu"
 
 
-def launch(tmp, iso, mode, serial):
+def launch(tmp, iso, mode, serial, usb):
+    # A slow fixture leaves time to cancel an in-flight read in the optical tests.
+    rate = "" if usb else ",throttling.bps-read=4194304"
     args = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg", "-cpu", "max",
             "-smp", "2", "-m", "2048", "-display", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
             "-vga", "virtio", "-device", "qemu-xhci", "-device", "usb-tablet",
             "-smbios", "type=1,manufacturer=QEMU,product=Siliconoscopy-QA",
-            "-drive", "id=internal,file=fixture.img,if=none,format=raw",
+            "-drive", "id=internal,file=fixture.img,if=none,format=raw" + rate,
             "-device", "nvme,drive=internal,serial=SILICONOSCOPY-QA",
-            "-drive", f"id=live,media=cdrom,readonly=on,format=raw,file={iso}",
-            "-boot", "order=d", "-serial", "file:" + str(serial),
+            "-serial", "file:" + str(serial),
             "-qmp", "unix:control.sock,server=on,wait=off"]
+    if usb:
+        throttle = ",throttling.iops-write=2" if usb == "unplug" else ""
+        args += ["-drive", "id=live,file=boot.img,if=none,format=raw" + throttle,
+                 "-device", "usb-storage,id=stick,drive=live,bootindex=1,removable=on"]
+    else:
+        args += ["-drive", f"id=live,media=cdrom,readonly=on,format=raw,file={iso}", "-boot", "order=d"]
     if mode == "uefi":
         data = firmware()
         shutil.copyfile(data / "edk2-i386-vars.fd", tmp / "vars.fd")
@@ -73,7 +83,8 @@ def launch(tmp, iso, mode, serial):
     return subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL)
 
 
-def verify(vm, tmp, mode, serial, result):
+def verify(vm, tmp, mode, serial, result, usb):
+    stem = serial.stem
     def log():
         return serial.read_text(errors="replace")
 
@@ -104,9 +115,9 @@ def verify(vm, tmp, mode, serial, result):
                                           "failed_wr_operations", "failed_unmap_operations")):
                 raise RuntimeError("The guest issued writes or discards")
 
-        def wait_for(token, timeout=240):
+        def wait_for(token, timeout=240, count=1):
             limit = time.monotonic() + timeout
-            while token not in log():
+            while log().count(token) < count:
                 if vm.poll() is not None or time.monotonic() > limit or any(
                         error in log() for error in ("BOOT FAILED", "Kernel panic", "policy failed", "kiosk failed")):
                     raise RuntimeError("Boot stopped before " + token)
@@ -131,19 +142,93 @@ def verify(vm, tmp, mode, serial, result):
                       "block nvme0n1p1 ro=1 ioctl=1", "mount nvme0n1p1 vfat ro,",
                       "disposable write denied (EROFS)", "disk policy ready", "(diag)"):
             wait_for(token, 3)
+        def screenshot(label):
+            qmp("screendump", filename=str(OUT / f"{stem}-{label}.png"), format="png")
+
+        def detach():
+            qmp("device_del", id="stick")
+            wait_for("loaded unused module after removal", 35)
+            result["usb_removed"] = True
+
+        wait_for("boot medium safe to remove", 5)
+        wait_for("query /usr/sbin/dmidecode", 25)
+        wait_for("query /usr/sbin/smartctl", 25)
         time.sleep(3)
-        qmp("screendump", filename=str(OUT / (mode + "-system.png")), format="png")
-        # Prove that the still-running app no longer needs the ISO.
-        qmp("eject", device="live", force=True)
-        if any("inserted" in dev for dev in qmp("query-block") if dev["device"] == "live"):
-            raise RuntimeError("Boot disc is still inserted")
-        result["disc_ejected"] = True
+        screenshot("system")
+        if usb:
+            for node in ("sda", "sda1", "sda2", "sda3"):
+                wait_for(f"block {node} ro=1 ioctl=1", 3)
+        else:
+            qmp("eject", device="live", force=True)
+            if any("inserted" in dev for dev in qmp("query-block") if dev["device"] == "live"):
+                raise RuntimeError("Boot disc is still inserted")
+            result["disc_ejected"] = True
         key("3")
-        qmp("screendump", filename=str(OUT / (mode + "-storage.png")), format="png")
-        key("e")
-        wait_for("Report saved in /tmp/", 20)
-        qmp("screendump", filename=str(OUT / (mode + "-export.png")), format="png")
+        screenshot("storage")
+        if not usb:
+            key("b")
+            key("b")
+            wait_for("partial: cancelled", 15)
+            result["read_cancelled"] = True
+            screenshot("cancelled")
+            key("ret")
+        key("b")
+        wait_for("sequential read ", 25, 1 if usb else 2)
+        expected_bytes = (tmp / "fixture.img").stat().st_size
+        wait_for(f"{expected_bytes} bytes in ", 5)
+        time.sleep(2)
+        screenshot("speed")
+        key("ret")
+        qmp("send-key", keys=[{"type": "qcode", "data": "e"}])
+        if usb == "unplug":
+            limit = time.monotonic() + 25
+            while time.monotonic() < limit:
+                stats = next(d["stats"] for d in qmp("query-blockstats") if d["device"] == "live")
+                if stats["wr_bytes"] and "USB staging" in log():
+                    result["bytes_at_detach"] = stats["wr_bytes"]
+                    break
+                time.sleep(.05)
+            else:
+                raise RuntimeError("No USB writes in progress")
+            detach()
+        wait_for("Report saved in /tmp/", 50)
+        wait_for("SILICON: RAM pair capture-", 5)
+        screenshot("export")
         key("esc")
+        if usb == "normal":
+            wait_for("USB saved SC_REPORTS/", 2)
+            wait_for("USB unmounted and protected", 2)
+            detach()
+            time.sleep(2)
+            key("e")
+            wait_for("RAM fallback ERR Boot USB absent or replaced", 20)
+            screenshot("absent")
+            key("esc")
+            # A byte-identical image on the vacated port must not regain export access.
+            previous = log().count("protected sda seq=")
+            qmp("blockdev-add", driver="raw", file={"driver": "file", "filename": "clone.img"},
+                **{"node-name": "replacement"})
+            qmp("device_add", driver="usb-storage", id="replacement-stick", drive="replacement")
+            wait_for("protected sda seq=", 20, previous+1)
+            time.sleep(2)
+            key("e")
+            wait_for("RAM fallback ERR Boot USB absent or replaced", 20, 2)
+            key("esc")
+        else:
+            wait_for("RAM fallback ERR ", 3)
+            if usb == "full":
+                wait_for("Report volume full", 3)
+                wait_for("USB unmounted and protected", 3)
+            elif usb == "unplug" and "USB saved " in log():
+                raise RuntimeError("Interrupted export reported success")
+        pairs = re.findall(r"RAM pair (capture-\w+) html=(\d+) json=(\d+)", log())
+        samples = re.findall(r"sample=(\d+-\d+-\d+T\d+:\d+:\d+Z)", log())
+        expected = 3 if usb == "normal" else 1
+        if (len(pairs) != expected or len(samples) != expected or len(set(samples)) != expected or
+                any(int(h) < 500 or int(j) < 500 for _, h, j in pairs)):
+            raise RuntimeError("Missing RAM report or stalled sampling")
+        result["ram_pairs"] = pairs
+        result["samples"] = samples
         counters()
         qmp("send-key", keys=[{"type": "qcode", "data": "esc"}])
         shutdown = time.monotonic() + 60
@@ -160,21 +245,46 @@ def verify(vm, tmp, mode, serial, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bios", action="store_true", help="use legacy BIOS instead of UEFI")
+    parser.add_argument("--usb", choices=["normal", "full", "unplug"],
+                        help="boot disposable USB mass storage and exercise report handling")
     args = parser.parse_args()
     mode = "bios" if args.bios else "uefi"
     iso = OUT / "siliconoscopy-x86_64.iso"
     if not iso.is_file():
         parser.error("Build the ISO first with scripts/build-iso")
-    serial = OUT / (mode + ".log")
+    stem = mode + ("-usb-" + args.usb if args.usb else "")
+    serial = OUT / (stem + ".log")
     serial.write_bytes(b"")
     with tempfile.TemporaryDirectory(prefix="sctest-", dir="/tmp") as folder:
         tmp = Path(folder)
         disk = tmp / "fixture.img"
         make_fixture(disk)
         result = {"mode": mode, "iso_sha256": digest(iso), "before": digest(disk), "passed": False}
-        vm = launch(tmp, iso, mode, serial)
+        stick = tmp / "boot.img"
+        if args.usb:
+            shutil.copyfile(iso, stick)
+            result["boot_before"] = boot_hash(stick)
+            if args.usb == "full":
+                with stick.open("r+b") as disk_file:
+                    ReportVolume(disk_file).fill(disk_file)
+            if args.usb == "normal":
+                shutil.copyfile(iso, tmp / "clone.img")
+        vm = launch(tmp, iso, mode, serial, args.usb)
         try:
-            verify(vm, tmp, mode, serial, result)
+            verify(vm, tmp, mode, serial, result, args.usb)
+            if args.usb:
+                result["boot_after"] = boot_hash(stick)
+                if result["boot_before"] != result["boot_after"]:
+                    raise RuntimeError("USB boot or EFI partition changed")
+                with stick.open("rb") as disk_file:
+                    result["report"] = ReportVolume(disk_file).verify(args.usb == "normal")
+                if args.usb == "normal":
+                    pair = result["report"]
+                    if [pair["capture"], str(pair["html"]), str(pair["json"])] != list(result["ram_pairs"][0]):
+                        raise RuntimeError("USB pair differs from RAM")
+                    result["clone_after"] = digest(tmp / "clone.img")
+                    if result["clone_after"] != result["iso_sha256"]:
+                        raise RuntimeError("Replacement USB changed")
             result["passed"] = True
         finally:
             if vm.poll() is None:
@@ -182,7 +292,7 @@ def main():
                 vm.wait(timeout=15)
             result["after"] = digest(disk)
             result["passed"] &= result["before"] == result["after"]
-            (OUT / (mode + ".json")).write_text(json.dumps(result, indent=2) + "\n")
+            (OUT / (stem + ".json")).write_text(json.dumps(result, indent=2) + "\n")
             if not result["passed"]:
                 print(serial.read_text(errors="replace")[-1400:])
         if not result["passed"]:

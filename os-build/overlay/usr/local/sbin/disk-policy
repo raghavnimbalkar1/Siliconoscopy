@@ -13,7 +13,7 @@ backing=$(cat /sys/block/loop0/loop/backing_file)
 [ "$(wc -l </proc/swaps)" -eq 1 ]
 if findmnt -rn -t iso9660; then exit 1; fi
 echo "SILICON: root=overlay payload=tmpfs upper=tmpfs swap=off loop=$backing"
-read -r boot media digest </run/live/identity
+read -r boot media digest connection location </run/live/identity
 echo "SILICON: media=$media source=$boot sha256=$digest"
 if [ -d /sys/firmware/efi ]; then echo "SILICON: UEFI"; else echo "SILICON: BIOS"; fi
 

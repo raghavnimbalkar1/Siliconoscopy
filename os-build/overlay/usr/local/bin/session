@@ -2,6 +2,7 @@
 set -eu
 [ "$(id -u)" != 0 ]
 export XDG_RUNTIME_DIR=/run/siliconoscopy LIBSEAT_BACKEND=seatd
+export SILICONOSCOPY_LIVE=1
 export SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=alsa
 # TCG exposes virtio-gpu without 3D acceleration.
 if [ -d /sys/module/virtio_gpu ]; then

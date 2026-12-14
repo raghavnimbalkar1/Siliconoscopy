@@ -23,6 +23,7 @@ struct Metric {
     std::variant<std::monostate, double, std::string> value;
     std::string reason;
     bool warning = false;
+    std::string deviceId{}; // Ephemeral kernel identity for the storage action only.
 
     Number number() const;
     std::string display() const;

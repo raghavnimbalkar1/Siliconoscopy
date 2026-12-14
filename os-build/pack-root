@@ -29,6 +29,8 @@ case " $(chroot "$root" id -Gn diag) " in *" disk "*) exit 1 ;; esac
 echo siliconoscopy >"$root/etc/hostname"
 install -m755 "$build/siliconoscopy" "$root/usr/local/bin/siliconoscopy"
 strip "$root/usr/local/bin/siliconoscopy"
+install -Dm755 "$build/silicon-helper" "$root/usr/local/sbin/silicon-helper"
+strip "$root/usr/local/sbin/silicon-helper"
 mkdir -p "$root/usr/local/bin/fonts"
 install -m644 "$build"/imgui-LICENSE.txt "$build"/json-LICENSE.txt "$root/usr/local/bin"
 install -m644 "$build"/fonts/IBMPlexMono-* "$root/usr/local/bin/fonts"

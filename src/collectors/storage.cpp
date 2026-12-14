@@ -1,3 +1,5 @@
+#include "helper/client.hpp"
+#include "helper/protocol.hpp"
 #include "collectors/inputs.hpp"
 
 #include <nlohmann/json.hpp>
@@ -90,6 +92,7 @@ Metrics drives(const Source& source) {
             !name.starts_with("mmcblk") && !name.starts_with("hd")) continue;
         if (name.find("boot") != name.npos || name.ends_with("rpmb")) continue;
         const std::string path = "/sys/block/" + name + "/";
+        const auto first = out.size();
         const auto prefix = name + " / ";
         addText(out, prefix + "Drive", path + "device/model", read(disk / "device/model"));
         const auto sectors = scaled(disk / "size");
@@ -101,13 +104,28 @@ Metrics drives(const Source& source) {
         addText(out, prefix + "Block access", path + "ro", access, "Unknown", flag != "1");
         std::string recording;
         if (source.simulated) recording = readRecording(source.root / "commands/smartctl" / (name + ".json"));
-        if (recording.empty()) {
+        if (!source.simulated && helper::enabled()) {
+            const auto id = read(disk / "dev") + ":" + read(disk / "diskseq");
+            if (id == read("/run/silicon-boot-id")) {
+                addText(out, prefix + "Role", path + "dev", "Boot medium");
+                continue;
+            }
+            if (flag != "1" || !helper::validId(id)) continue;
+            recording = helper::cached("SMART " + id);
+            auto speed = read("/run/silicon-results/" + id);
+            addText(out, prefix + "Read speed", "Sequential read /dev/" + name, speed, "Press B to test");
+            auto smart = recording.starts_with("ERR ") ? Metrics{} : parseSmart(name, recording);
+            if (smart.empty())
+                addText(smart, prefix + "SMART", "smartctl -a -j /dev/" + name, {}, recording.substr(4));
+            out.insert(out.end(), smart.begin(), smart.end());
+            for (auto i = first; i < out.size(); ++i) out[i].deviceId = id;
+        } else if (recording.empty()) {
             addText(out, prefix + "SMART", "smartctl -a -j /dev/" + name, {},
                     source.simulated ? "No recorded SMART data" : "Requires helper");
-            continue;
+        } else {
+            auto smart = parseSmart(name, recording);
+            out.insert(out.end(), smart.begin(), smart.end());
         }
-        auto smart = parseSmart(name, recording);
-        out.insert(out.end(), smart.begin(), smart.end());
     }
     if (out.empty()) {
         addText(out, "Drives", "/sys/block", complete ? "No supported drives detected" : "",

@@ -39,6 +39,7 @@ add_library(telemetry STATIC
     src/collectors/sensors.cpp
     src/collectors/storage.cpp
     src/collectors/system.cpp
+    src/helper/client.cpp
     src/report/export.cpp
 )
 target_compile_features(telemetry PUBLIC cxx_std_20)
@@ -54,6 +55,13 @@ add_executable(siliconoscopy src/app/main.cpp)
 target_compile_options(siliconoscopy PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(siliconoscopy PRIVATE console_ui)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(silicon-helper src/helper/server.cpp src/helper/hardware.cpp src/helper/volume.cpp)
+    target_compile_features(silicon-helper PRIVATE cxx_std_20)
+    target_include_directories(silicon-helper PRIVATE src)
+    target_compile_options(silicon-helper PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_console tests/console.cpp)
@@ -67,7 +75,7 @@ if(BUILD_TESTING)
     set_tests_properties(sampler PROPERTIES TIMEOUT 20)
     add_executable(test_diagnostics tests/diagnostics.cpp)
     target_link_libraries(test_diagnostics PRIVATE telemetry json_headers)
-    foreach(scenario IN ITEMS laptop desktop missing-sensor failing-disk battery smart report)
+    foreach(scenario IN ITEMS laptop desktop missing-sensor failing-disk battery smart report protocol)
         add_test(NAME diagnostics.${scenario}
                  COMMAND test_diagnostics ${scenario} "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     endforeach()

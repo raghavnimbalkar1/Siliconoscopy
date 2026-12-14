@@ -1,1 +1,2 @@
 SUBSYSTEM=="block", ACTION=="add|change", RUN+="/usr/local/sbin/protect-block %k"
+SUBSYSTEM=="block", ACTION=="remove", ENV{DEVTYPE}=="disk", RUN+="/usr/local/sbin/protect-block --removed %k"

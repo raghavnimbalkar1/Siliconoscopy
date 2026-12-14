@@ -9,6 +9,7 @@ dosfstools
 grub
 grub-efi
 kmod
+linux-headers
 mkinitfs
 mtools
 ninja-build

@@ -1,3 +1,4 @@
+#include "helper/client.hpp"
 #include "collectors/inputs.hpp"
 
 #include <cmath>
@@ -80,12 +81,17 @@ void memory(Metrics& out, const fs::path& root) {
 
 void memorySlots(Metrics& out, const Source& source) {
     const std::string origin = "dmidecode --type 16,17";
-    std::ifstream input;
-    if (source.simulated) input.open(source.root / "commands/dmidecode.txt");
-    if (!input.is_open()) {
-        addText(out, "Memory slots", origin, {}, source.simulated ? "No recorded DMI output" : "Requires helper");
+    std::string payload;
+    if (source.simulated) {
+        std::ifstream file(source.root / "commands/dmidecode.txt");
+        payload.assign(std::istreambuf_iterator<char>(file), {});
+    } else if (helper::enabled()) payload = helper::cached("DMI");
+    if (payload.empty() || payload.starts_with("ERR ")) {
+        addText(out, "Memory slots", origin, {}, !payload.empty() ? payload.substr(4) :
+                source.simulated ? "No recorded DMI output" : "Requires helper");
         return;
     }
+    std::istringstream input(payload);
     std::string line;
     Number slots;
     std::vector<Fields> modules;

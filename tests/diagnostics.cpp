@@ -1,3 +1,4 @@
+#include "helper/protocol.hpp"
 #include "collectors/diagnostics.hpp"
 #include "report/export.hpp"
 
@@ -122,7 +123,14 @@ int main(int argc, char** argv) try {
     check(argc == 3, "Expected scenario and fixtures directory");
     const std::string scenario = argv[1];
     const fs::path fixtures = argv[2];
-    if (scenario == "smart") smart();
+    if (scenario == "protocol") {
+        check(helper::validId("259:12:130"), "Kernel identity");
+        for (auto bad : {"", "sda", "/dev/sda", "8:0", "8::1", "8:0:1\n", "8:0:1:2", "8:0:../"})
+            check(!helper::validId(bad), "Invalid handle accepted");
+        check(helper::validCapture("capture-abc123"), "Generated name");
+        for (auto bad : {"capture-../dir", "CAPTURE-123456", "capture-1234567", "capture-abc12\n"})
+            check(!helper::validCapture(bad), "Invalid name accepted");
+    } else if (scenario == "smart") smart();
     else if (scenario == "battery") batteries();
     else if (scenario == "report") reports(collect({fixtures / "desktop"}));
     else {

@@ -23,11 +23,20 @@ build_appliance() {
 }
 
 create_image_siliconoscopy() {
+    # Keep both appended partitions outside the ISO extent. Partition 2 is
+    # the same EFI filesystem used by the optical El Torito boot entry.
+    esp=$WORKDIR/efi.img
+    reports=$WORKDIR/reports.img
+    truncate -s 64M "$reports"
+    mkfs.fat -F32 -n SC_REPORTS -i "$(echo "$DIGEST" | cut -c1-8)" "$reports"
+    printf '%s\n' "$DIGEST" >"$WORKDIR/SILICON.ID"
+    mcopy -i "$reports" "$WORKDIR/SILICON.ID" ::SILICON.ID
     # Stream to the caller on fd 3. No second copy of the ISO in the build VM.
     xorrisofs -quiet -o - -V "$MEDIA" -r -J -follow-links \
         -isohybrid-mbr /usr/share/syslinux/isohdpfx.bin \
         -b boot/syslinux/isolinux.bin -c boot/syslinux/boot.cat \
         -no-emul-boot -boot-load-size 4 -boot-info-table \
-        -eltorito-alt-boot -e boot/efi.img -no-emul-boot -isohybrid-gpt-basdat \
+        -append_partition 2 0xef "$esp" -append_partition 3 0x0c "$reports" \
+        -eltorito-alt-boot -e '--interval:appended_partition_2:all::' -no-emul-boot \
         "$DESTDIR" >&3
 }

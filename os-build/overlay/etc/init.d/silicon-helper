@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+description="Guarded hardware queries and boot USB report export"
+command=/usr/local/sbin/silicon-helper
+command_background=yes
+pidfile=/run/silicon-helper.pid
+output_log=/dev/console
+error_log=/dev/console
+
+depend() {
+    need disk-policy
+    before kiosk
+}
+
+start_post() {
+    for attempt in $(seq 1 50); do
+        [ -S /run/silicon-helper.sock ] && return 0
+        sleep 0.1
+    done
+    return 1
+}

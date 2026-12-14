@@ -53,6 +53,9 @@ done
 sleep 1
 find_media
 [ -n "$source" ] || fail "boot device disappeared"
+origin=/sys/block/${source##*/}
+connection="$(cat "$origin/dev"):$(cat "$origin/diskseq")"
+location=$(readlink -f "$origin")
 mount -t iso9660 -o ro,nodev,nosuid,noexec "$source" /media
 file=/media/live/root.squashfs
 [ "$(stat -c %s "$file")" = "$BYTES" ] || fail "payload size mismatch"
@@ -64,7 +67,8 @@ mount -t tmpfs -o "size=$((BYTES + 1048576)),mode=0700" tmpfs /run/live
 cp "$file" /run/live/root.squashfs || fail "RAM copy"
 umount /media
 echo "$DIGEST  /run/live/root.squashfs" | sha256sum -c - || fail "payload checksum"
-printf '%s %s %s\n' "$source" "$MEDIA" "$DIGEST" >/run/live/identity
+[ "$connection" = "$(cat "$origin/dev"):$(cat "$origin/diskseq")" ] || fail "medium changed"
+printf '%s %s %s %s %s\n' "$source" "$MEDIA" "$DIGEST" "$connection" "$location" >/run/live/identity
 mkdir /run/live/base /run/live/rw
 losetup -r /dev/loop0 /run/live/root.squashfs
 mount -t squashfs -o ro /dev/loop0 /run/live/base
@@ -82,7 +86,7 @@ enable() {
 }
 enable sysinit devfs procfs sysfs udev udev-trigger udev-settle
 enable boot hostname disk-policy
-enable default seatd kiosk
+enable default seatd silicon-helper kiosk
 enable shutdown killprocs
 mount -t tmpfs -o mode=1777,nosuid,nodev,size=10% tmpfs /newroot/tmp
 protect-block --scan

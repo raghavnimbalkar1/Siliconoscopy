@@ -7,7 +7,7 @@ output_log=/dev/console
 error_log=/dev/console
 
 depend() {
-    need disk-policy seatd
+    need disk-policy seatd silicon-helper
 }
 
 start_pre() {

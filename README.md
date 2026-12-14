@@ -16,7 +16,7 @@
   <a href="LICENSE">GPLv3</a>
 </p>
 
-**Bootable developer preview** · The x86_64 Alpine ISO boots into the dashboard under UEFI and legacy BIOS in QEMU. USB removal and physical PC testing are still ahead.
+**Bootable developer preview** · The x86_64 Alpine ISO boots into the dashboard under UEFI and legacy BIOS in QEMU. Use disposable virtual disks for testing. Physical PC validation is still ahead.
 
 ![Siliconoscopy’s System screen showing a simulated laptop’s CPU, memory slots, motherboard and BIOS](assets/screenshots/overview.png)
 
@@ -28,7 +28,7 @@ You’ll need Git, a C++20 compiler, CMake 3.20 or newer, Ninja, and SDL2 develo
 
 | Platform | Setup |
 | --- | --- |
-| Linux | Use a Wayland session for the dashboard. From a text console the launcher can start [Cage](https://github.com/cage-kiosk/cage) if it has access to the display and input devices. |
+| Linux | Install Linux userspace kernel headers for the helper build. Use a Wayland session for the dashboard. From a text console the launcher can start [Cage](https://github.com/cage-kiosk/cage) if it has access to the display and input devices. |
 | macOS | Install the Xcode Command Line Tools, then run `brew install cmake ninja sdl2`. Sample mode works on Apple Silicon. |
 
 ```sh
@@ -59,18 +59,19 @@ Press **3** to inspect the recorded SMART failure. The drive’s temperature and
 
 | View | Available in the preview |
 | --- | --- |
-| **System** | CPU model, cores, online threads, clock speeds, usable and available memory, motherboard and BIOS details |
+| **System** | CPU model, cores, online threads, clock speeds, usable and available memory, reported DIMM slots and speeds, motherboard and BIOS details |
 | **[Sensors](assets/screenshots/sensors.png)** | Current, minimum and maximum temperatures and fan speeds over the last 60 seconds, with gaps in the graph for missing readings |
-| **Storage** | Drive models, capacities and the kernel’s read-only flag, plus health, wear, temperature and hours from recorded SMART data |
+| **Storage** | Drive models, capacity, read-only status, sequential read speed and available SMART health, wear, temperature and hours |
 | **Battery** | Per-pack health, capacity, charge or discharge status, voltage, power and cycle count |
 
-Hardware support depends on the drivers and firmware. Live SMART queries and detailed memory-slot inspection are planned. The preview uses recorded `smartctl` and `dmidecode` output for those fields.
+The live image uses a [local service](src/helper) for SMART, memory-slot queries and disk reads. The dashboard runs as an ordinary user. Which fields appear depends on the device and firmware. Sample mode uses recordings, and the standalone Linux preview leaves privileged queries disabled.
 
 ### Keyboard controls
 
 - Use **1–6** or **← / →** to change sections. Press **↑ / ↓** to select a reading. Its source appears below the table.
 - Press **Enter** for the full value, source and UTC timestamp. **Esc** closes the dialog or exits from the main screen.
 - Press **S** to open Sensors, then press it again to cycle through channels. In sample mode, **D** pauses sampling for five seconds while you keep navigating.
+- In the live image, press **3**, select a protected data disk and press **B** to start a sequential read. Press **B** again to cancel. The result distinguishes direct reads from buffered reads that may use cached data.
 
 You can also click a section or a row. Click the selected row again to see its details. In the live ISO, exiting the dashboard powers down the guest and clears its temporary reports.
 
@@ -88,13 +89,15 @@ Press **E** or click **Export** to save both files. Press **C** in the confirmat
 
 The command prints the output directory. Each capture produces a self-contained `report.html` for reading offline and a `report.json` for analysis. Both files share a capture ID and UTC timestamp. The report identifies simulated data and explains missing values.
 
-Linux stores reports in RAM under `/tmp` or `/dev/shm`. **Copy any report you want to keep before shutting down.** The macOS preview uses the system temporary directory.
+The live image saves a complete pair in RAM first. When booted from USB, it also tries to save the pair on the original stick’s 64 MiB `SC_REPORTS` partition. Wait for **Safe to remove boot media** before disconnecting it. If export to USB fails, the dialog gives the reason and the RAM path. Reconnecting a stick starts a new connection and leaves USB export disabled for that session.
+
+**RAM copies disappear at shutdown.** The standalone Linux app uses a RAM-backed directory under `/tmp` or `/dev/shm`. The macOS preview uses the system temporary directory.
 
 ## Roadmap
 
 - [x] Linux dashboard, simulated machines, sensor history and offline reports
 - [x] Boot Alpine Linux from RAM and verify write protection on a disposable virtual NVMe disk
-- [ ] Add live SMART and memory-slot queries, read-only storage benchmarks and USB report export
+- [x] Add live SMART and memory-slot queries, read-only storage benchmarks and USB report export
 - [ ] Add CPU and memory stress tests with emergency stop, plus display, keyboard and stereo checks
 - [ ] Validate BIOS and UEFI boot in QEMU and on physical Intel and AMD PCs
 
@@ -113,10 +116,10 @@ The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery
 Use a dedicated Alpine 3.25 x86_64 build VM with the main and community repositories enabled. The [VM launcher](scripts/dev-vm) uses a private disk at `.vm/dev.qcow2`. The [SSH wrapper](scripts/guest) expects root SSH access using the local `.vm/id_ed25519` key for image assembly. Create a regular `dev` user in the guest for compilation. Keep the key and disk private. The build needs network access for dependencies and the Alpine mkimage script.
 
 1. Start `./scripts/dev-vm -display none` and wait for the guest login prompt.
-2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day3/siliconoscopy-x86_64.iso` with a SHA-256 file.
+2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day4/siliconoscopy-x86_64.iso` with a SHA-256 file.
 3. Shut down the builder with `./scripts/guest poweroff`. Once it exits, run `./scripts/test-iso` on the host. This requires Python 3 and QEMU with x86_64 EDK II firmware. Set `QEMU_DATA` to QEMU’s firmware directory if needed.
 
-The [offline test](scripts/test-iso) creates a temporary NVMe image, checks read-only flags and write denial, ejects the virtual CD before report export and compares QEMU counters and disk hashes. It defaults to UEFI. Run `./scripts/test-iso --bios` for legacy BIOS. Keep this prototype in QEMU until the remaining storage and hardware tests pass.
+The [offline test](scripts/test-iso) attaches a fresh virtual NVMe disk, checks write denial and compares QEMU counters and disk hashes. By default it boots from a virtual CD, ejects it, cancels a throttled read and retries the benchmark before export. Add `--usb normal` to boot from a disposable USB copy, read both reports back and test removal and replacement. Use `--usb full` or `--usb unplug` to test a full partition or removal during a save. Add `--bios` to select legacy BIOS. The default is UEFI.
 
 ## License
 

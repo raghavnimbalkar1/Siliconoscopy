@@ -1,6 +1,14 @@
 #!/bin/sh
 # Shared by initramfs, OpenRC coldplug and eudev. Only ever tighten access.
 set -eu
+# Only the runtime has an export worker. Serialize its short write window
+# with eudev events for the verified boot device and its partitions.
+if [ -f /run/live/identity ]; then
+    read -r boot rest </run/live/identity
+    case "/dev/$1" in
+        "$boot"|"$boot"[0-9]*) exec 9>/run/live/guard.lock; flock 9 ;;
+    esac
+fi
 protect() {
     case "$1" in
         ""|*[!A-Za-z0-9._!-]*) return 1 ;;
@@ -27,5 +35,22 @@ case "${1:-}" in
             [ -e "$entry" ] || continue
             guard "${entry##*/}"
         done ;;
-    *) guard "$1" ;;
+    --removed)
+        # Exercise a previously unused module only in the disposable QA guest.
+        [ -f /run/live/identity ] || exit 0
+        read -r boot rest </run/live/identity
+        [ "/dev/$2" = "$boot" ] || exit 0
+        [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = Siliconoscopy-QA ] || exit 0
+        for module in fuse udf; do
+            [ ! -d "/sys/module/$module" ] || continue
+            if /sbin/modprobe "$module" && [ -d "/sys/module/$module" ]; then
+                echo "SILICON: loaded unused module after removal: $module" >/dev/console
+                break
+            fi
+        done ;;
+    *) guard "$1"
+        if [ -f /run/live/identity ] && [ "/dev/$1" = "$boot" ] &&
+           [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = Siliconoscopy-QA ]; then
+            echo "SILICON: protected $1 seq=$(cat /sys/class/block/$1/diskseq)" >/dev/console
+        fi ;;
 esac

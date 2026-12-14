@@ -1,5 +1,6 @@
 #include "ui/dashboard.hpp"
 #include "report/export.hpp"
+#include "helper/client.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,7 @@ constexpr std::array<std::string_view, 6> titles{
     "Battery information", "CPU and memory tests", "Hardware verification"
 };
 
-enum class Action { none, previous, next, up, down, details, sensor, delay, exportReport, quit };
+enum class Action { none, previous, next, up, down, details, sensor, delay, benchmark, exportReport, quit };
 
 struct Shortcut {
     const char* key;
@@ -27,13 +28,14 @@ struct Shortcut {
     Action action;
 };
 
-Action footer(const Console& c, bool sample, bool busy, bool locked) {
+Action footer(const Console& c, bool sample, bool storage, bool reading, bool busy, bool locked) {
     const std::array<Shortcut, 7> hints{{
         {"←→", "Menu", Action::next},
         {"↑↓", "Row", Action::down},
         {"Enter", "Details", Action::details},
         {"S", "Sensor", Action::sensor},
-        {"D", "Delay", Action::delay},
+        storage || reading ? Shortcut{"B", reading ? "Cancel" : "Read", Action::benchmark}
+                           : Shortcut{"D", "Delay", Action::delay},
         {"E", busy ? "Saving" : "Export", Action::exportReport},
         {"Esc", "Quit", Action::quit}
     }};
@@ -47,7 +49,7 @@ Action footer(const Console& c, bool sample, bool busy, bool locked) {
         if (!sample && hint.action == Action::delay) continue;
         total += c.measure(hint.key) + c.cell + c.measure(hint.label);
     }
-    const float gap = (c.width - 2*c.margin - total) / (sample ? 6 : 5);
+    const float gap = (c.width - 2*c.margin - total) / (sample || storage || reading ? 6 : 5);
     float x = c.margin;
     Action action = Action::none;
     for (auto hint : hints) {
@@ -78,6 +80,7 @@ std::string interfaceName(std::string_view source) {
     if (source.find("/topology") != source.npos) return "CPU topology";
     if (source.starts_with("/sys/devices/virtual/dmi")) return "DMI";
     if (source.starts_with("dmidecode")) return "dmidecode";
+    if (source.starts_with("Sequential read")) return "Benchmark";
     if (source.starts_with("smartctl")) return "SMART";
     if (source.starts_with("/sys/block")) return "sysfs";
     if (source.starts_with("/sys/class/power_supply")) return "power_supply";
@@ -204,8 +207,14 @@ bool Dashboard::draw(Sampler& sampler) {
 
     c.fill({0, 0, c.width, c.height}, color::screen);
     heading(c, *snapshot, ready, paused);
-    const Action action = footer(c, simulated, exportJob_.valid(), locked);
-    if (key(ImGuiKey_Escape) || action == Action::quit) return false;
+    const bool live = ready && !simulated && helper::enabled();
+    const Action action = footer(c, simulated, live && section_ == 2, readJob_.valid(), exportJob_.valid(), locked);
+    if (key(ImGuiKey_Escape) || action == Action::quit) {
+        if (readJob_.valid()) stopRead_ = true;
+        else if (!exportJob_.valid()) return false;
+    }
+    const bool readKey = action == Action::benchmark || key(ImGuiKey_B);
+    if (readKey && readJob_.valid()) stopRead_ = true;
     if (simulated && !paused && (key(ImGuiKey_D) || action == Action::delay)) sampler.delayFiveSeconds();
     if (key(ImGuiKey_LeftArrow) || action == Action::previous) section_ = (section_+5)%6;
     if (key(ImGuiKey_RightArrow) || action == Action::next) section_ = (section_+1)%6;
@@ -274,6 +283,12 @@ bool Dashboard::draw(Sampler& sampler) {
         c.print(area.x+3*c.cell, area.y+c.line, message, color::secondary, area.w-6*c.cell);
     } else {
         const auto& field = fields[focus.row];
+        if (live && section_ == 2 && readKey && !readJob_.valid() && !exportJob_.valid()) {
+            stopRead_ = false;
+            readJob_ = std::async(std::launch::async, [this, id = field.deviceId] {
+                return helper::readSpeed(id, stopRead_);
+            });
+        }
         focus.source = field.source;
         focus.label = field.label;
         const auto header = rowBox(0);
@@ -307,12 +322,22 @@ bool Dashboard::draw(Sampler& sampler) {
     c.print(area.x+2*c.cell, last, "Kernel", color::cyan);
     c.print(area.x+12*c.cell, last, data.kernel.empty() ? "Not reported" : data.kernel,
             color::secondary, area.w - 44*c.cell);
-    if (count > capacity) {
+    if (live) {
+        std::error_code error;
+        const bool safe = !exportJob_.valid() && std::filesystem::exists("/run/silicon-safe", error);
+        c.right(area.right()-2*c.cell, last, safe ? "Safe to remove boot media" : "Keep USB connected",
+                safe ? color::good : color::amber);
+    } else if (count > capacity) {
         c.right(area.right()-2*c.cell, last, "PgUp/PgDn  Change page", color::secondary);
     } else if (ready) {
         c.right(area.right()-2*c.cell, last, paused ? "Sample held" : "Refresh  1 s", color::secondary);
     }
-    exportReport(snapshot, ready && (action == Action::exportReport || key(ImGuiKey_E)));
+    if (!dialog_ && readJob_.valid() && readJob_.wait_for(0s) == std::future_status::ready) {
+        const auto result = readJob_.get();
+        const bool failed = result.starts_with("ERR ");
+        dialog_ = Dialog{"Sequential read", failed ? result.substr(4) : result, {}, failed};
+    }
+    exportReport(snapshot, ready && !readJob_.valid() && !dialog_ && (action == Action::exportReport || key(ImGuiKey_E)));
     // Consume the opening keystroke here so it cannot also dismiss the dialog.
     if (dialog_ && locked) dialog(c);
     return true;
@@ -321,12 +346,25 @@ bool Dashboard::draw(Sampler& sampler) {
 void Dashboard::exportReport(const std::shared_ptr<const Telemetry>& snapshot, bool requested) {
     try {
         if (requested && !exportJob_.valid()) {
-            exportJob_ = std::async(std::launch::async, [snapshot] { return report::save(snapshot->capture); });
+            exportJob_ = std::async(std::launch::async, [snapshot] {
+                Export result{report::save(snapshot->capture), {}, report::utc(snapshot->capture.sampledAt)};
+                if (!snapshot->capture.simulated && helper::enabled())
+                    result.usb = helper::copyReport(result.folder);
+                return result;
+            });
         }
         if (!dialog_ && exportJob_.valid() && exportJob_.wait_for(0s) == std::future_status::ready) {
-            const auto folder = exportJob_.get().string();
-            dialog_ = Dialog{"Report saved", "HTML and JSON saved in temporary storage.\n\n" + folder,
-                             folder, false};
+            const auto result = exportJob_.get();
+            const auto folder = result.folder.string();
+            const bool failed = result.usb.starts_with("ERR ");
+            std::string message = "HTML and JSON saved in temporary storage.\n\n" + folder;
+            if (!result.usb.empty()) {
+                message = (failed ? "USB unavailable. " + result.usb.substr(4) : "USB  " + result.usb) +
+                          "\n\nRAM  " + folder + "\nRAM files expire at shutdown.";
+                std::cout << (failed ? "RAM fallback " : "USB saved ") << result.usb
+                          << " sample=" << result.sampledAt << std::endl;
+            }
+            dialog_ = Dialog{failed ? "Report saved in RAM" : "Report saved", message, folder, failed};
             std::cout << "Report saved in " << folder << std::endl;
         }
     } catch (const std::exception& error) {

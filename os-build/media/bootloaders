@@ -27,5 +27,5 @@ EOF
 grub-mkimage -O x86_64-efi -p /boot/grub -c "$WORKDIR/early.cfg" \
     -o EFI/BOOT/BOOTX64.EFI all_video disk part_gpt part_msdos linux normal \
     configfile search search_label efi_gop fat iso9660 echo test gzio
-mformat -i boot/efi.img -C -T 8192 -N 0 ::
-mcopy -i boot/efi.img -s EFI ::
+mformat -i "$WORKDIR/efi.img" -C -T 8192 -N 0 ::
+mcopy -i "$WORKDIR/efi.img" -s EFI ::
