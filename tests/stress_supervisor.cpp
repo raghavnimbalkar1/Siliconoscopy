@@ -54,6 +54,37 @@ void checkRun(const std::string& command, const std::string& action) {
     require(!std::filesystem::exists(group) && (!leader || (kill(-leader, 0) == -1 && errno == ESRCH)),
             "workload still active");
 }
+void stalledSmart(const std::string& box) {
+    const auto query = fork();
+    require(query >= 0, "fork query");
+    if (!query) {
+        require(chroot(box.c_str()) == 0 && chdir("/") == 0, "test root");
+        const helper::Boot boot;
+        const auto id = helper::diskId("/sys/block/sda");
+        try {
+            helper::hardware(-1, "READ " + id + "0", boot);
+            _exit(1);
+        } catch (const std::exception& error) {
+            require(std::string_view(error.what()) == "Drive no longer present", "stale ID accepted");
+            std::cerr << "Rejected stale disk generation before opening the replacement\n";
+        }
+        try {
+            helper::hardware(-1, "SMART " + id, boot);
+        } catch (const std::exception& error) {
+            std::cerr << "SMART " << error.what() << '\n';
+            _exit(std::string_view(error.what()) == "Query exceeded time or output limit" ? 0 : 1);
+        }
+        _exit(1);
+    }
+    for (int i = 0; i < 100 && !std::filesystem::exists(box+"/pending"); ++i) usleep(20000);
+    require(std::filesystem::exists(box+"/pending"), "SMART did not start");
+    checkRun("STRESS BOTH 60", "cancel");
+    int status{};
+    require(waitpid(query, &status, WNOHANG) == 0, "SMART completed before Stop");
+    std::cerr << "Stop completed while SMART still pending\n";
+    require(waitpid(query, &status, 0) == query && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "missing SMART timeout");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -66,7 +97,9 @@ int main(int argc, char** argv) try {
         require(!deadline.expired(end-std::chrono::milliseconds(1)) && deadline.expired(end), "deadline");
     }
     const bool extended = argc == 2 && std::string_view(argv[1]) == "--extended";
-    if (extended) {
+    if (argc == 3 && std::string_view(argv[1]) == "--stalled-smart") {
+        stalledSmart(argv[2]);
+    } else if (extended) {
         checkRun("STRESS CPU 300", "timeout");
         checkRun("STRESS RAM 900", "timeout");
     } else {

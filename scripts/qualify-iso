@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run one offline VM at a time. Preserve all evidence, including failures.
+set -eu
+cd "$(dirname "$0")/.."
+test -f out/day6/sata.img || {
+    echo 'Prepare the GPT fixture with scripts/make-test-disk before shutting down the builder.' >&2
+    exit 1
+}
+shasum -a 256 -c out/day6/siliconoscopy-x86_64.iso.sha256
+status=0
+run_case() {
+    echo "Running scripts/test-iso $*"
+    scripts/test-iso "$@" || status=1
+}
+run_case --bios --usb normal --layout mixed
+run_case --exercise
+run_case --usb normal --layout diskless
+run_case --bios
+run_case
+run_case --usb full
+run_case --usb missing
+run_case --usb unplug
+shasum -a 256 -c out/day6/siliconoscopy-x86_64.iso.sha256
+if [ "$status" -eq 0 ]; then python3 scripts/qualification.py; fi
+exit "$status"

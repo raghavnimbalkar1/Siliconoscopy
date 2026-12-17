@@ -1,3 +1,4 @@
+#include "helper/client.hpp"
 #include "helper/protocol.hpp"
 #include "collectors/diagnostics.hpp"
 #include "report/export.hpp"
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 using namespace siliconoscopy;
 namespace fs = std::filesystem;
@@ -124,6 +126,17 @@ int main(int argc, char** argv) try {
     const std::string scenario = argv[1];
     const fs::path fixtures = argv[2];
     if (scenario == "protocol") {
+        // A disappeared disk never gets polled again. Its completed request
+        // must release a slot even when only the fifth ID is still present.
+        if (!helper::enabled()) {
+            for (int seq = 1; seq <= 4; ++seq)
+                helper::cached("SMART 8:0:" + std::to_string(seq));
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (helper::cached("SMART 8:0:5") == "ERR Query pending") {
+                check(std::chrono::steady_clock::now() < limit, "Disconnected drives exhausted query slots");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
         check(helper::validId("259:12:130"), "Kernel identity");
         for (auto bad : {"", "sda", "/dev/sda", "8:0", "8::1", "8:0:1\n", "8:0:1:2", "8:0:../"})
             check(!helper::validId(bad), "Invalid handle accepted");

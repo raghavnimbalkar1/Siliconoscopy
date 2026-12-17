@@ -85,6 +85,9 @@ Metrics parseSmart(const std::string& device, const std::string& payload) {
 namespace inputs {
 Metrics drives(const Source& source) {
     Metrics out;
+    const bool live = !source.simulated && helper::enabled();
+    const auto boot = live ? read("/run/silicon-boot-id") : std::string{};
+    bool dataDisk = false;
     bool complete;
     for (const auto& disk : entries(source.root / "sys/block", &complete)) {
         const auto name = disk.filename().string();
@@ -104,13 +107,27 @@ Metrics drives(const Source& source) {
         addText(out, prefix + "Block access", path + "ro", access, "Unknown", flag != "1");
         std::string recording;
         if (source.simulated) recording = readRecording(source.root / "commands/smartctl" / (name + ".json"));
-        if (!source.simulated && helper::enabled()) {
+        if (live) {
             const auto id = read(disk / "dev") + ":" + read(disk / "diskseq");
-            if (id == read("/run/silicon-boot-id")) {
+            if (id == boot) {
                 addText(out, prefix + "Role", path + "dev", "Boot medium");
                 continue;
             }
+            dataDisk = true;
             if (flag != "1" || !helper::validId(id)) continue;
+            bool scanned;
+            int partitions = 0;
+            for (const auto& child : entries(disk, &scanned)) {
+                const auto part = child.filename().string();
+                if (!part.starts_with(name) || read(child / "partition").empty()) continue;
+                ++partitions;
+                const auto record = "/run/silicon-volumes/" + id + "-" + part;
+                auto decision = read(record);
+                addText(out, prefix + part, record, decision, "No boot-time mount",
+                        decision.starts_with("Closed"));
+            }
+            if (scanned && !partitions)
+                addText(out, prefix + "Layout", path, "Unpartitioned");
             recording = helper::cached("SMART " + id);
             auto speed = read("/run/silicon-results/" + id);
             addText(out, prefix + "Read speed", "Sequential read /dev/" + name, speed, "Press B to test");
@@ -127,7 +144,9 @@ Metrics drives(const Source& source) {
             out.insert(out.end(), smart.begin(), smart.end());
         }
     }
-    if (out.empty()) {
+    if (live && !dataDisk && complete) {
+        addText(out, "Storage", "/sys/block", "No internal drives detected");
+    } else if (out.empty()) {
         addText(out, "Drives", "/sys/block", complete ? "No supported drives detected" : "",
                 "Drive scan unavailable");
     }

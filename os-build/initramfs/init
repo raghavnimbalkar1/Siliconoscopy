@@ -64,7 +64,22 @@ free_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 echo "SILICON: copying $BYTES bytes from $source into RAM"
 mkdir /run/live
 mount -t tmpfs -o "size=$((BYTES + 1048576)),mode=0700" tmpfs /run/live
-cp "$file" /run/live/root.squashfs || fail "RAM copy"
+if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = Siliconoscopy-QA ]; then
+    # Keep the sampler entirely in the initramfs until the copy finishes.
+    (
+        while :; do
+            awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {print "SILICON: memory copy", t, $2}' /proc/meminfo
+            sleep 0.25
+        done
+    ) &
+    sampler=$!
+    cp "$file" /run/live/root.squashfs || fail "RAM copy"
+    kill "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+    awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {print "SILICON: memory copy", t, $2}' /proc/meminfo
+else
+    cp "$file" /run/live/root.squashfs || fail "RAM copy"
+fi
 umount /media
 echo "$DIGEST  /run/live/root.squashfs" | sha256sum -c - || fail "payload checksum"
 [ "$connection" = "$(cat "$origin/dev"):$(cat "$origin/diskseq")" ] || fail "medium changed"

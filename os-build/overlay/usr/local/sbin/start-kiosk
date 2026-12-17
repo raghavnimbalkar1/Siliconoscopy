@@ -8,7 +8,21 @@ log=/run/silicon-session.log
 chown diag:diag "$log"
 tail -n +1 -f "$log" >&3 &
 logger=$!
-trap 'kill "$logger" 2>/dev/null || true' EXIT
+sampler=
+if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = Siliconoscopy-QA ]; then
+    (
+        while :; do
+            phase=dashboard
+            [ ! -d /sys/fs/cgroup/silicon-stress ] || phase=stress
+            awk -v phase="$phase" '/^MemTotal:/ {t=$2} /^MemAvailable:/ {
+                print "SILICON: memory", phase, t, $2
+            }' /proc/meminfo
+            sleep 0.5
+        done
+    ) >&3 &
+    sampler=$!
+fi
+trap 'kill "$logger" $sampler 2>/dev/null || true' EXIT
 if setsid openvt -s -e -- su diag -c '/usr/local/bin/session >/run/silicon-session.log 2>&1' 3>&-; then
     echo "SILICON: dashboard closed, powering off" >&3
     poweroff

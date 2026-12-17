@@ -82,6 +82,13 @@ class ReportVolume:
             first = (struct.unpack_from("<H", entry, 20)[0] << 16) | struct.unpack_from("<H", entry, 26)[0]
             yield name, first, struct.unpack_from("<I", entry, 28)[0]
 
+    def remove_marker(self, disk):
+        """Hide the identity file on an otherwise healthy test copy."""
+        root = self.location(self.root)
+        marker = next(i for i in range(root, root+self.cluster, 32) if self.data[i:i+11] == b"SILICON ID ")
+        disk.seek(self.start + marker)
+        disk.write(b"\xe5")
+
     def fill(self, disk):
         """Use all remaining clusters for a single file in a pristine test copy."""
         free = [c for c in range(2, self.end) if self.following(c) == 0]
@@ -114,8 +121,6 @@ class ReportVolume:
                     report["simulated"] or not html.endswith("</html>\n")):
                 raise RuntimeError("Mismatched USB pair")
             storage = {m["label"]: m["display"] for m in report["storage"]}
-            if "MiB/s" not in storage["nvme0n1 / Read speed"] or "nvme0n1 / SMART" not in storage:
-                raise RuntimeError("Storage results missing")
             checks = inspect(report, html) if inspect else {}
             return {**checks, "capture": name, "sample": report["sampled_at"], "storage": storage,
                     "html": len(files["report.html"]), "json": len(files["report.json"])}

@@ -13,6 +13,7 @@ linux-headers
 mkinitfs
 mtools
 ninja-build
+ntfs-3g-dev=2026.11.23-r0
 pkgconf
 sdl2-dev
 squashfs-tools

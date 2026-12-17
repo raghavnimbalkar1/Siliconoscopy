@@ -91,13 +91,16 @@ std::string cached(const std::string& command) {
         std::string latest = "ERR Query pending";
     };
     thread_local std::map<std::string, Entry> cache;
-    auto& item = cache[command];
     const auto now = Clock::now();
-    if (item.pending.valid() && item.pending.wait_for(0s) == std::future_status::ready) {
-        item.latest = item.pending.get();
-        item.refresh = item.latest.starts_with("ERR ") ? now+10s :
-                       command == "DMI" ? Clock::time_point::max() : now+60s;
+    // A removed disk will never request its old ID again. Collect finished
+    // replies across all IDs so hotplug cannot exhaust the four query slots.
+    for (auto& [id, entry] : cache) {
+        if (!entry.pending.valid() || entry.pending.wait_for(0s) != std::future_status::ready) continue;
+        entry.latest = entry.pending.get();
+        entry.refresh = entry.latest.starts_with("ERR ") ? now+10s :
+                        id == "DMI" ? Clock::time_point::max() : now+60s;
     }
+    auto& item = cache[command];
     if (!item.pending.valid() && now >= item.refresh) {
         std::erase_if(cache, [&](const auto& pair) {
             return pair.first != command && !pair.second.pending.valid() && pair.second.refresh < now-60s;

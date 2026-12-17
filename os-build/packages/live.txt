@@ -40,6 +40,7 @@ mesa-gl=26.3.1-r0
 mesa-gles=26.3.1-r0
 mkinitfs=3.15.0-r0
 mount=2.42.4-r3
+ntfs-3g-libs=2026.11.23-r0
 sdl2=2.32.10-r0
 seatd-openrc=0.9.3-r1
 seatd=0.9.3-r1

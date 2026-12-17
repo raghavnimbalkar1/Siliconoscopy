@@ -20,7 +20,7 @@
 
 ![Siliconoscopy’s System screen showing a simulated laptop’s CPU, memory slots, motherboard and BIOS](assets/screenshots/overview.png)
 
-Siliconoscopy is being built for PCs that won’t boot, have a blank drive, or need a health check before a handoff. The live image runs from RAM. In an offline QEMU test it protected a writable virtual NVMe disk and mounted its FAT16 partition read-only. You can also run the dashboard inside an existing OS. Launching the app alone leaves the host’s disk settings unchanged.
+Siliconoscopy is being built for PCs that won’t boot, have a blank drive, or need a health check before a handoff. The live image runs from RAM. Offline QEMU tests cover disposable NVMe and SATA disks, including a blank disk and a GPT disk with Windows and Linux partitions. You can also run the dashboard inside an existing OS. Launching the app alone leaves the host’s disk settings unchanged.
 
 ## Quick start
 
@@ -74,6 +74,14 @@ The live image uses a [local service](src/helper) for SMART, memory-slot queries
 - Press **Enter** for the full value, source and UTC timestamp. **Esc** closes the dialog or exits from the main screen.
 - Press **S** to open Sensors, then press it again to cycle through channels. On sample tabs 1–4, **D** pauses sampling for five seconds while you keep navigating.
 - In the live image, press **3**, select a protected data disk and press **B** to start a sequential read. Press **B** again to cancel. The result distinguishes direct reads from buffered reads that may use cached data.
+
+### Inspect a disk
+
+The live image applies [block-level protection](os-build/overlay/usr/local/sbin/protect-block) before checking filesystems. The Storage tab and reports show the [boot policy](os-build/overlay/usr/local/sbin/disk-policy) decision for each detected data partition. A protected disk can provide SMART readings even when its partitions stay closed.
+
+- Clean NTFS can mount read-only after a [read-only check](os-build/ntfs-check.c) for the dirty flag, Windows hibernation and journal state. An uncertain result leaves the partition closed. BitLocker volumes stay closed.
+- The boot policy requests read-only ext4 access with journal replay disabled. An unclean filesystem may contain inconsistent data. Siliconoscopy does not repair it.
+- Disks without partitions are labeled **Unpartitioned**. The boot USB is identified separately.
 
 ### Run a stress test
 
@@ -133,14 +141,19 @@ The [tests](tests) cover keyboard and mouse navigation, sensor loss and recovery
 Use a dedicated Alpine 3.25 x86_64 build VM with the main and community repositories enabled. The [VM launcher](scripts/dev-vm) uses a private disk at `.vm/dev.qcow2`. The [SSH wrapper](scripts/guest) expects root SSH access using the local `.vm/id_ed25519` key for image assembly. Create a regular `dev` user in the guest for compilation. Keep the key and disk private. The build needs network access for dependencies and the Alpine mkimage script.
 
 1. Start `./scripts/dev-vm -display none` and wait for the guest login prompt.
-2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day5/siliconoscopy-x86_64.iso` with a SHA-256 file.
-3. Shut down the builder with `./scripts/guest poweroff`. Once it exits, run `./scripts/test-iso` on the host. This requires Python 3 and QEMU with x86_64 EDK II firmware. Set `QEMU_DATA` to QEMU’s firmware directory if needed.
+2. In another terminal, run `./scripts/build-iso`. The [custom profile](os-build/profile/mkimg.siliconoscopy.sh) assembles the image using the [runtime package versions](os-build/packages/live.lock). The output is `out/day6/siliconoscopy-x86_64.iso` with a SHA-256 file.
+3. For the full test suite, prepare the disposable SATA fixture with `./scripts/make-test-disk` and run `./scripts/test-workloads --stalled-smart` while the builder is running.
+4. Shut down the builder with `./scripts/guest poweroff`. Once it exits, run `./scripts/test-iso` on the host. This requires Python 3 and QEMU with x86_64 EDK II firmware. Set `QEMU_DATA` to QEMU’s firmware directory if needed.
 
-The [offline test](scripts/test-iso) attaches a fresh virtual NVMe disk, checks write denial and compares QEMU counters and disk hashes. By default it boots from a virtual CD, ejects it, cancels a throttled read and retries the benchmark before export. Add `--usb normal` to boot from a disposable USB copy, read both reports back and test removal and replacement. Use `--usb full` or `--usb unplug` to test a full partition or removal during a save. Add `--bios` to select legacy BIOS. The default is UEFI.
+The [offline test](scripts/test-iso) attaches a fresh virtual NVMe disk, checks write denial and compares QEMU counters and disk hashes. By default it boots from a virtual CD, ejects it, cancels a throttled read and retries the benchmark before export. Add `--usb normal` to boot from a disposable USB copy, read both reports back and test removal and replacement. Use `--usb full`, `--usb missing` or `--usb unplug` for a full partition, a missing identity file or removal during a save. Add `--bios` to select legacy BIOS. The default is UEFI.
 
 Use `./scripts/test-iso --exercise` for the keyboard-only QEMU session with emulated sound and USB report readback. It checks that Stop works while the NVMe read is still in progress. The speaker observations in this test are scripted. Physical speaker validation requires a listener.
 
 With the development VM running, `./scripts/test-workloads` checks startup cancellation, disconnects, restart and the one-minute combined workload. Add `--extended` for a five-minute CPU run and a fifteen-minute RAM run. These commands use the private Alpine build guest.
+
+Run [`./scripts/qualify-iso`](scripts/qualify-iso) for the complete offline matrix. It runs one 4 GiB VM at a time. The mixed layout combines a blank NVMe disk with a six-partition SATA fixture. The diskless layout attaches only the boot stick. The hibernation header, journal recovery flag and BitLocker signature are synthetic test cases. Evidence under `out/day6/` includes the candidate digest, serial logs, screenshots, sampled memory use, disk counters and before-and-after hashes.
+
+To recheck the saved results after a targeted rerun, use [`python3 scripts/qualification.py`](scripts/qualification.py). It checks that all eight cases passed with the same image and prints the highest sampled memory use during the RAM copy, dashboard session and workload startup. These readings cover the guest OS and application together. They do not establish minimum PC requirements.
 
 ## License
 

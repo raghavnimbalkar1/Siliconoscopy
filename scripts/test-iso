@@ -13,10 +13,11 @@ import subprocess
 import tempfile
 import time
 
+import qualification
 import verification
 from report_volume import ReportVolume, boot_hash
 
-OUT = Path(__file__).resolve().parents[1] / "out/day5"
+OUT = Path(__file__).resolve().parents[1] / "out/day6"
 
 
 def digest(path):
@@ -59,24 +60,28 @@ def firmware():
     return Path(shutil.which("qemu-system-x86_64")).resolve().parents[1] / "share/qemu"
 
 
-def launch(tmp, iso, mode, serial, usb, exercise):
+def launch(tmp, iso, mode, serial, usb, exercise, layout):
     # A slow fixture leaves time to cancel an in-flight read in the optical tests.
     rate = "" if usb else ",throttling.bps-read=4194304"
     if exercise:
         rate = ",throttling.bps-read=2097152"
     args = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg", "-cpu", "max",
-            "-smp", "2", "-m", "2048", "-display", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
+            "-smp", "2", "-m", "4096", "-display", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
             "-device", "qemu-xhci", "-device", "usb-tablet",
             "-smbios", "type=1,manufacturer=QEMU,product=Siliconoscopy-QA",
-            "-drive", "id=internal,file=fixture.img,if=none,format=raw" + rate,
-            "-device", "nvme,drive=internal,serial=SILICONOSCOPY-QA",
             "-serial", "file:" + str(serial),
             "-qmp", "unix:control.sock,server=on,wait=off"]
+    if layout != "diskless":
+        args += ["-drive", "id=internal,file=fixture.img,if=none,format=raw" + rate,
+                 "-device", "nvme,drive=internal,serial=SILICONOSCOPY-QA"]
+    if layout == "mixed":
+        args += ["-drive", "id=sata,file=sata.img,if=none,format=raw",
+                 "-device", "ide-hd,drive=sata,bus=ide.0,serial=SC-GPT-QA"]
     if exercise:
         # Drain the emulated HDA output frequently during software rendering.
         # Keep the native 48 kHz sample rate and verify every frame after shutdown.
         args += ["-vga", "none", "-device", "virtio-vga,xres=800,yres=600",
-                 "-audiodev", "wav,id=qa,path=tones.wav,timer-period=2000,out.frequency=48000,out.channels=2,out.format=s16",
+                 "-audiodev", "wav,id=qa,path=tones.wav,timer-period=1000,out.frequency=48000,out.channels=2,out.format=s16",
                  "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=qa,mixer=off"]
     else:
         args += ["-vga", "virtio"]
@@ -119,12 +124,15 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
                 if "return" in reply:
                     return reply["return"]
 
+        drives = result["drives"]
+
         def counters():
-            stats = next(dev["stats"] for dev in qmp("query-blockstats") if dev["device"] == "internal")
-            result["disk"] = stats
-            if any(stats[key] for key in ("wr_bytes", "wr_operations", "unmap_operations",
-                                          "failed_wr_operations", "failed_unmap_operations")):
-                raise RuntimeError("The guest issued writes or discards")
+            by_id = {dev["device"]: dev["stats"] for dev in qmp("query-blockstats")}
+            for name, evidence in drives.items():
+                stats = by_id[name]
+                evidence["counters"] = stats
+                if any(stats[key] for key in qualification.WRITES):
+                    raise RuntimeError(f"The guest issued writes or discards to {name}")
 
         def wait_for(token, timeout=240, count=1):
             limit = time.monotonic() + timeout
@@ -141,17 +149,16 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
             time.sleep(1.5)
 
         qmp("qmp_capabilities")
-        disk = next(dev for dev in qmp("query-block") if dev["device"] == "internal")
-        if disk["inserted"]["ro"]:
-            raise RuntimeError("QEMU is hiding guest writes")
-        result["host_disk_writable"] = True
+        for name, evidence in drives.items():
+            device = next(dev for dev in qmp("query-block") if dev["device"] == name)
+            if device["inserted"]["ro"]:
+                raise RuntimeError("QEMU is hiding guest writes")
+            evidence["host_disk_writable"] = True
         wait_for("SILICON: initramfs")
         wait_for("boot medium unmounted")
         wait_for("Video wayland")
         for token in ("SILICON: " + mode.upper(), "root=overlay payload=tmpfs upper=tmpfs swap=off",
-                      "loop=/run/live/root.squashfs", "block nvme0n1 ro=1 ioctl=1",
-                      "block nvme0n1p1 ro=1 ioctl=1", "mount nvme0n1p1 vfat ro,",
-                      "disposable write denied (EROFS)", "disk policy ready", "(diag)"):
+                      "loop=/run/live/root.squashfs", "renderer software", "disk policy ready", "(diag)"):
             wait_for(token, 3)
         def screenshot(label):
             qmp("screendump", filename=str(OUT / f"{stem}-{label}.png"), format="png")
@@ -165,13 +172,13 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
         # Two processes write to the serial console during startup. The
         # dashboard's video banner can split the prefix from a tool path.
         wait_for("/usr/sbin/dmidecode", 25)
-        wait_for("/usr/sbin/smartctl", 25)
+        if drives:
+            wait_for("/usr/sbin/smartctl", 25, len(drives))
+        qualification.check_devices(log(), result["layout"], usb, wait_for, result)
+        result["renderer"] = "software"
         time.sleep(3)
         screenshot("system")
-        if usb:
-            for node in ("sda", "sda1", "sda2", "sda3"):
-                wait_for(f"block {node} ro=1 ioctl=1", 3)
-        else:
+        if not usb:
             qmp("eject", device="live", force=True)
             if any("inserted" in dev for dev in qmp("query-block") if dev["device"] == "live"):
                 raise RuntimeError("Boot disc is still inserted")
@@ -180,23 +187,24 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
             verification.start_workload(key, wait_for, screenshot)
         key("3")
         screenshot("storage")
-        if not usb:
-            key("b")
-            key("b")
-            wait_for("partial: cancelled", 15)
-            result["read_cancelled"] = True
-            screenshot("cancelled")
+        if drives:
+            if not usb:
+                key("b")
+                key("b")
+                wait_for("partial: cancelled", 15)
+                result["read_cancelled"] = True
+                screenshot("cancelled")
+                key("ret")
+            if exercise:
+                verification.stop_during_read(qmp, key, wait_for, log, result)
+            else:
+                key("b")
+            wait_for("sequential read ", 25, 1 if usb else 2)
+            expected_bytes = (tmp / "fixture.img").stat().st_size
+            wait_for(f"{expected_bytes} bytes in ", 5)
+            time.sleep(2)
+            screenshot("speed")
             key("ret")
-        if exercise:
-            verification.stop_during_read(qmp, key, wait_for, log, result)
-        else:
-            key("b")
-        wait_for("sequential read ", 25, 1 if usb else 2)
-        expected_bytes = (tmp / "fixture.img").stat().st_size
-        wait_for(f"{expected_bytes} bytes in ", 5)
-        time.sleep(2)
-        screenshot("speed")
-        key("ret")
         if exercise:
             verification.interactive(tmp, qmp, key, wait_for, screenshot, result)
         qmp("send-key", keys=[{"type": "qcode", "data": "e"}])
@@ -225,11 +233,16 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
             screenshot("absent")
             key("esc")
             # A byte-identical image on the vacated port must not regain export access.
-            previous = log().count("protected sda seq=")
+            token = f"protected {result['boot_device']} seq="
+            previous = log().count(token)
             qmp("blockdev-add", driver="raw", file={"driver": "file", "filename": "clone.img"},
                 **{"node-name": "replacement"})
             qmp("device_add", driver="usb-storage", id="replacement-stick", drive="replacement")
-            wait_for("protected sda seq=", 20, previous+1)
+            wait_for(token, 20, previous+1)
+            generations = re.findall(token + r"(\d+)", log())
+            if len(set(generations)) < 2:
+                raise RuntimeError("Replacement did not get a new device generation")
+            result["usb_generations"] = generations
             time.sleep(2)
             key("e")
             wait_for("RAM fallback ERR Boot USB absent or replaced", 20, 2)
@@ -238,6 +251,9 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
             wait_for("RAM fallback ERR ", 3)
             if usb == "full":
                 wait_for("Report volume full", 3)
+                wait_for("USB unmounted and protected", 3)
+            elif usb == "missing":
+                wait_for("USB marker mismatch", 3)
                 wait_for("USB unmounted and protected", 3)
             elif usb == "unplug" and "USB saved " in log():
                 raise RuntimeError("Interrupted export reported success")
@@ -249,6 +265,7 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
             raise RuntimeError("Missing RAM report or stalled sampling")
         result["ram_pairs"] = pairs
         result["samples"] = samples
+        result["memory"] = qualification.memory(log(), exercise)
         counters()
         qmp("send-key", keys=[{"type": "qcode", "data": "esc"}])
         shutdown = time.monotonic() + 60
@@ -265,29 +282,52 @@ def verify(vm, tmp, mode, serial, result, usb, exercise):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bios", action="store_true", help="use legacy BIOS instead of UEFI")
-    parser.add_argument("--usb", choices=["normal", "full", "unplug"],
+    parser.add_argument("--usb", choices=["normal", "full", "missing", "unplug"],
                         help="boot disposable USB mass storage and exercise report handling")
     parser.add_argument("--exercise", action="store_true",
                         help="test stress cancellation, 800x600 keyboard controls, display, audio and USB reports")
+    parser.add_argument("--layout", choices=["fat", "mixed", "diskless"], default="fat",
+                        help="use a FAT NVMe, a blank NVMe and GPT SATA, or no data disk")
     args = parser.parse_args()
+    if args.layout != "fat" and (args.exercise or args.usb != "normal"):
+        parser.error("mixed and diskless require --usb normal for report readback")
     if args.exercise:
         if args.usb and args.usb != "normal":
             parser.error("--exercise requires normal USB media")
         args.usb = "normal"
     mode = "bios" if args.bios else "uefi"
     iso = OUT / "siliconoscopy-x86_64.iso"
-    if not iso.is_file():
+    if iso.is_symlink() or not iso.is_file():
         parser.error("Build the ISO first with scripts/build-iso")
     stem = mode + ("-usb-" + args.usb if args.usb else "")
     if args.exercise:
         stem = mode + "-exercise"
+    if args.layout != "fat":
+        stem += "-" + args.layout
+    checksum = digest(iso)
+    if checksum != iso.with_suffix(".iso.sha256").read_text().split()[0]:
+        parser.error("ISO checksum mismatch")
     serial = OUT / (stem + ".log")
     serial.write_bytes(b"")
     with tempfile.TemporaryDirectory(prefix="sctest-", dir="/tmp") as folder:
         tmp = Path(folder)
         disk = tmp / "fixture.img"
-        make_fixture(disk)
-        result = {"mode": mode, "iso_sha256": digest(iso), "before": digest(disk), "passed": False}
+        images = {}
+        if args.layout == "fat":
+            make_fixture(disk)
+            images["internal"] = disk
+        elif args.layout == "mixed":
+            with disk.open("xb") as stream:
+                stream.truncate(17*1024*1024)
+            images["internal"] = disk
+            images["sata"] = tmp / "sata.img"
+            fixture = OUT / "sata.img"
+            if fixture.is_symlink() or not fixture.is_file() or fixture.stat().st_size != 146*1024*1024:
+                parser.error("Run scripts/make-test-disk with the builder first")
+            shutil.copyfile(fixture, images["sata"])
+        evidence = {k: {"before": digest(path)} for k, path in images.items()}
+        result = {"mode": mode, "iso_sha256": checksum, "layout": args.layout, "usb": args.usb,
+                  "ram_mib": 4096, "drives": evidence, "passed": False}
         stick = tmp / "boot.img"
         if args.usb:
             shutil.copyfile(iso, stick)
@@ -295,14 +335,15 @@ def main():
             if args.usb == "full":
                 with stick.open("r+b") as disk_file:
                     ReportVolume(disk_file).fill(disk_file)
+            if args.usb == "missing":
+                with stick.open("r+b") as disk_file:
+                    ReportVolume(disk_file).remove_marker(disk_file)
+                result["missing_before"] = digest(stick)
             if args.usb == "normal":
                 shutil.copyfile(iso, tmp / "clone.img")
-        vm = launch(tmp, iso, mode, serial, args.usb, args.exercise)
+        vm = launch(tmp, iso, mode, serial, args.usb, args.exercise, args.layout)
         try:
             verify(vm, tmp, mode, serial, result, args.usb, args.exercise)
-            if args.exercise:
-                result["alsa_underruns"] = serial.read_text(errors="replace").count("underrun occurred")
-                result["audio_frames"] = verification.verify_recording(tmp / "tones.wav")
             if args.usb:
                 result["boot_after"] = boot_hash(stick)
                 if result["boot_before"] != result["boot_after"]:
@@ -310,13 +351,19 @@ def main():
                 with stick.open("rb") as disk_file:
                     result["report"] = ReportVolume(disk_file).verify(
                         args.usb == "normal", verification.verify_report if args.exercise else None)
+                if args.usb == "missing" and digest(stick) != result["missing_before"]:
+                    raise RuntimeError("Unidentified report volume changed")
                 if args.usb == "normal":
+                    qualification.check_report(result)
                     pair = result["report"]
                     if [pair["capture"], str(pair["html"]), str(pair["json"])] != list(result["ram_pairs"][0]):
                         raise RuntimeError("USB pair differs from RAM")
                     result["clone_after"] = digest(tmp / "clone.img")
                     if result["clone_after"] != result["iso_sha256"]:
                         raise RuntimeError("Replacement USB changed")
+            if args.exercise:
+                result["alsa_underruns"] = serial.read_text(errors="replace").count("underrun occurred")
+                result["audio_frames"] = verification.verify_recording(tmp / "tones.wav")
             result["passed"] = True
         finally:
             if vm.poll() is None:
@@ -324,14 +371,16 @@ def main():
                 vm.wait(timeout=15)
             if args.exercise and (tmp / "tones.wav").exists():
                 shutil.copyfile(tmp / "tones.wav", OUT / (stem + ".wav"))
-            result["after"] = digest(disk)
-            result["passed"] &= result["before"] == result["after"]
+            for name, path in images.items():
+                record = evidence[name]
+                record["after"] = digest(path)
+                result["passed"] &= record["before"] == record["after"]
             (OUT / (stem + ".json")).write_text(json.dumps(result, indent=2) + "\n")
             if not result["passed"]:
                 print(serial.read_text(errors="replace")[-1400:])
         if not result["passed"]:
             raise RuntimeError("Disposable disk changed")
-        print("Clean shutdown, zero writes or discards, unchanged SHA-256", result["after"])
+        print("Clean shutdown, protected data disks:", len(images), "memory:", result["memory"])
 
 
 if __name__ == "__main__":

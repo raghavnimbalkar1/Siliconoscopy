@@ -1,0 +1,57 @@
+#!/bin/sh
+# Build a GPT SATA test disk using regular files in the private Alpine VM.
+# No loop devices or mounts. Keep filesystem utilities out of the live image.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p out/day6
+dest=out/day6/sata.img
+temp=$(mktemp out/day6/fixture.XXXXXX)
+trap 'rm -f "$temp" "$temp.raw"' EXIT
+scripts/guest 'sh -se' >"$temp" <<'GUEST'
+exec 3>&1 >&2
+test -f /var/tmp/silicon-build/root/boot/vmlinuz-lts
+apk add --no-progress ntfs-3g-progs=2026.11.23-r0 e2fsprogs-extra sfdisk blkid
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cd "$stage"
+truncate -s 146M sata.img
+sfdisk --no-reread --no-tell-kernel sata.img <<'GPT'
+label: gpt
+size=24MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+size=24MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+size=24MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+size=24MiB, type=linux
+size=24MiB, type=linux
+size=24MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+GPT
+truncate -s 24M clean
+mkntfs -FQ -s 512 -p 2048 clean
+cp clean dirty
+ntfsfix dirty
+cp clean sleep
+truncate -s 4096 hiber
+printf 'hibr' | dd of=hiber conv=notrunc 2>/dev/null
+ntfscp -f sleep hiber /hiberfil.sys
+truncate -s 24M linux
+mkfs.ext4 -q -F linux
+cp linux replay
+debugfs -w -R 'feature needs_recovery' replay
+dumpe2fs -h replay | grep needs_recovery
+# Only a signature for the unsupported volume branch. No encrypted data.
+truncate -s 24M locked
+printf '\353\122\220-FVE-FS-' | dd of=locked conv=notrunc 2>/dev/null
+printf '\125\252' | dd of=locked bs=1 seek=510 conv=notrunc 2>/dev/null
+test "$(blkid -p -s TYPE -o value locked)" = BitLocker
+start=1
+for volume in clean dirty sleep linux replay locked; do
+    echo "$volume begins at $start MiB"
+    dd if="$volume" of=sata.img bs=1M seek="$start" conv=notrunc status=none
+    start=$((start + 24))
+done
+sfdisk --verify sata.img
+gzip -1c sata.img >&3
+GUEST
+gzip -dc "$temp" >"$temp.raw"
+test "$(wc -c <"$temp.raw")" -eq 153092096
+mv "$temp.raw" "$dest"
+shasum -a 256 "$dest"

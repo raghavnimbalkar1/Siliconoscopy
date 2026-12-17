@@ -1,0 +1,32 @@
+#!/bin/sh
+# Run inside the builder only. The query worker sees a private test root
+# with one read-only loop image, a synthetic sysfs entry and a sleeping tool.
+set -eu
+test -f /var/tmp/silicon-build/root/boot/vmlinuz-lts
+# Alpine mounts /tmp with nodev. Keep that protection intact.
+box=$(mktemp -d "$PWD/smart.XXXXXX")
+trap 'rm -rf "$box"' EXIT
+truncate -s 1M "$box/test.img"
+loop=$(losetup -f)
+losetup -r "$loop" "$box/test.img"
+trap 'losetup -d "$loop"; rm -rf "$box"' EXIT
+node=$box/sys/block/sda
+mkdir -p "$node" "$box/dev" "$box/run/live" "$box/bin" "$box/lib" "$box/usr/sbin"
+cp -a "$loop" "$box/dev/sda"
+cp -a /dev/null "$box/dev/null"
+cp /bin/busybox "$box/bin/sh"
+cp -L /lib/ld-musl-x86_64.so.1 "$box/lib/"
+for key in dev diskseq ro; do
+    cat "/sys/block/${loop##*/}/$key" >"$node/$key"
+done
+test "$(cat "$node/ro")" = 1
+echo "/dev/sr0 SC00000000000000000000 $(printf '%064d' 0) 11:0:1 /test" >"$box/run/live/identity"
+cat >"$box/usr/sbin/smartctl" <<'TOOL'
+#!/bin/sh
+test "$*" = "-a -j /dev/sda" || exit 1
+echo ready >/pending
+exec /bin/sleep 20
+TOOL
+chmod 755 "$box/usr/sbin/smartctl"
+ln -s sh "$box/bin/sleep"
+./check --stalled-smart "$box"

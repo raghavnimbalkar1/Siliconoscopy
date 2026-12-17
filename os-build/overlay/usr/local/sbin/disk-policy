@@ -17,6 +17,13 @@ read -r boot media digest connection location </run/live/identity
 echo "SILICON: media=$media source=$boot sha256=$digest"
 if [ -d /sys/firmware/efi ]; then echo "SILICON: UEFI"; else echo "SILICON: BIOS"; fi
 
+mkdir -p /run/silicon-volumes
+chmod 755 /run/silicon-volumes
+skip_volume() {
+    echo "SILICON: skipped $name ($1)"
+    echo "Closed - $1" >"$record"
+}
+
 inspect() {
     name=${1##*/}
     case "$name" in
@@ -31,18 +38,36 @@ inspect() {
     case "$parent" in sd*|nvme*|mmcblk*|vd*|xvd*) ;; *) return ;; esac
     /usr/local/sbin/protect-block "$parent"
     /usr/local/sbin/protect-block "$name"
-    type=$(blkid -p -s TYPE -o value "$dev") || return 0
+    # Bind a boot-time decision to this disk generation, even if a future
+    # hotplug reuses the same name and major/minor device numbers.
+    identity=$(cat "/sys/block/$parent/dev"):$(cat "/sys/block/$parent/diskseq")
+    record=/run/silicon-volumes/$identity-$name
+    type=$(blkid -p -s TYPE -o value "$dev") || { skip_volume "unknown signature"; return 0; }
     options=ro,nosuid,nodev,noexec
     case "$type" in
         ext3|ext4) options=$options,noload ;;
         xfs) options=$options,norecovery ;;
         ext2|vfat|exfat) ;;
-        *) echo "SILICON: skipped $name ($type)"; return 0 ;;
+        ntfs)
+            status=0
+            timeout 8 /usr/local/sbin/ntfs-check "$dev" || status=$?
+            case "$status" in
+                0) type=ntfs3 ;;
+                2) skip_volume "NTFS dirty"; return 0 ;;
+                3) skip_volume "NTFS sleep state unsafe"; return 0 ;;
+                4) skip_volume "NTFS journal unsafe"; return 0 ;;
+                *) skip_volume "NTFS check failed"; return 0 ;;
+            esac ;;
+        *) skip_volume "$type"; return 0 ;;
     esac
+    [ "$identity" = "$(cat "/sys/block/$parent/dev"):$(cat "/sys/block/$parent/diskseq")" ] ||
+        { skip_volume "device changed"; return 0; }
+    /usr/local/sbin/protect-block "$parent"
+    /usr/local/sbin/protect-block "$name"
     target=/mnt/host/$name
     mkdir -p "$target"
     if ! mount -i -t "$type" -o "$options" "$dev" "$target"; then
-        echo "SILICON: skipped $name (mount refused)"
+        skip_volume "$type mount refused"
         return 0
     fi
     actual=$(findmnt -nro OPTIONS -M "$target")
@@ -52,7 +77,8 @@ inspect() {
             *) umount "$target"; exit 1 ;;
         esac
     done
-    echo "SILICON: mount $name $type $actual"
+    echo "SILICON: mount $name $type $actual requested=$options"
+    echo "$type read-only" >"$record"
     # The offline harness supplies all three markers. Attempt a zero-byte
     # append-open on its existing disposable file, never on a raw device.
     if [ "$name" = nvme0n1p1 ] && [ "$type" = vfat ] &&
